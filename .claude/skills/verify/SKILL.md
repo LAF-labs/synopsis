@@ -18,7 +18,7 @@ cd web && npm run build && npm test               # 가짜 모델 서버를 켜�
 
 ## 실제 모델로 (정리·전사·화자 구분을 건드렸을 때)
 
-1. `synopsis models`로 음성 모델을 받고, 언어 모델 서버를 켠다. 예: `llama-server -m 모델.gguf -c 16384 -np 1 --cache-ram 0 --jinja --port 8080`
+1. `synopsis models`로 음성 모델을 받고, 언어 모델 서버를 켠다. 예: `OMP_WAIT_POLICY=passive llama-server -m 모델.gguf -c 16384 -np 1 --cache-ram 0 --jinja --port 8080`
 2. `SYNOPSIS_DATA_DIR=/tmp/synopsis SYNOPSIS_INSECURE_HTTP=1 synopsis serve`를 켜고 브라우저에서 관리자를 만든다.
 3. `python scripts/evaluate.py --login 아이디 --password 비밀번호 examples/*.json`
 4. 대목 소제목, 외국어 번역(면담 양식 + 외국어 고르기), 여러 기록에 묻기, 확인한 줄로 만든 안내문도 한 번씩 만들어 읽는다.

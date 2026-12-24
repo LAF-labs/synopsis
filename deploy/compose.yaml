@@ -52,6 +52,8 @@ services:
     restart: unless-stopped
     # cache-ram 0: 지난 대화를 메모리에 쌓아 두지 않습니다. 그대로 두면 8GB까지 씁니다.
     command: ["-m", "/llm/${WRITER_FILE:-model.gguf}", "--host", "0.0.0.0", "--port", "8080", "-c", "${SYNOPSIS_LLM_CONTEXT:-16384}", "-np", "1", "--cache-ram", "0", "-ngl", "99", "--jinja"]
+    # 기다리는 동안 CPU를 붙들지 않습니다. 붙들면 받아쓰기와 겹칠 때 정리가 4배쯤 느려집니다.
+    environment: { OMP_WAIT_POLICY: passive }
     volumes: ["./llm:/llm:ro"]
     networks: [inside]
     # NVIDIA GPU를 쓸 때 아래 줄의 주석을 풀고 WRITER_IMAGE를 ghcr.io/ggml-org/llama.cpp:server-cuda로 바꾸세요.
