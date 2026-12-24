@@ -361,8 +361,7 @@ class Workers:
                     "SELECT id, start_ms, end_ms FROM utterances WHERE record_id = ? AND start_ms >= ?", rid, joined
                 )
             }
-            for table in ("utterances", "passages"):
-                con.execute(f"DELETE FROM {table} WHERE record_id = ? AND start_ms >= ?", (rid, joined))
+            store.forget_from(con, rid, joined)
             if joined:
                 con.execute("UPDATE sheets SET stale = 1 WHERE record_id = ?", (rid,))
             else:
@@ -423,8 +422,7 @@ class Workers:
         self._save_sound(record, samples, joined)
         with store.db.write() as con:
             self._still(con, job)
-            for table in ("utterances", "passages"):  # what was written along
-                con.execute(f"DELETE FROM {table} WHERE record_id = ? AND start_ms >= ?", (rid, joined))
+            store.forget_from(con, rid, joined)  # what was written along
             store.touch(rid, status=READY, step="", progress=1, duration_ms=len(samples) * 1000 // RATE, joined_ms=0)
             written = store.db.value("SELECT 1 FROM items WHERE record_id = ? AND sheet = 0", rid)
             self._hand_on(con, job, [] if written else ["note"])  # without a note it had failed before
@@ -674,11 +672,11 @@ class Workers:
                 self._clean(r["id"], "record_delete", "기록 보관 기간 지남")
         if days["audio_days"]:
             for r in db.all(
-                f"SELECT id, status FROM records WHERE {since} < ? AND audio != 'deleted' AND {idle}",
+                f"SELECT id, status, joined_ms FROM records WHERE {since} < ? AND audio != 'deleted' AND {idle}",
                 old("audio_days"),
             ):
                 self._clean(r["id"], "audio_delete", "음성 보관 기간 지남")
-                if r["status"] != READY:  # never written down, and now it cannot be
+                if r["status"] != READY and not r["joined_ms"]:  # never written down, and now it cannot be
                     self.store.touch(r["id"], status=FAILED, error="처리하지 못한 채 음성 보관 기간이 지났습니다.")
         # Headings that got halfway, for a day
         db.run("DELETE FROM jobs WHERE tries < 0 AND created_at < ?", now() - 86400)

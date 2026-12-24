@@ -53,7 +53,7 @@ class RecordChange(BaseModel):
 
 class UtteranceChange(BaseModel):
     text: Words | None = None
-    speaker: int | None = Field(None, ge=0, le=15)
+    speaker: int | None = Field(None, ge=0, le=99)
     hidden: bool | None = None
     settled: Literal[True] | None = None  # the numbers in it are right as they are
 
@@ -70,7 +70,7 @@ class Replace(BaseModel):
 
 class SpeakerChange(BaseModel):
     name: Name | None = None
-    merge_into: int | None = Field(None, ge=0, le=15)
+    merge_into: int | None = Field(None, ge=0, le=99)
 
 
 class ItemChange(BaseModel):
@@ -285,7 +285,8 @@ def go_on(record_id: str, body: Continue, request: Request, user: Me, svc: Svc, 
     _told(svc, body.consent)
     consent = json.loads(record["consent"])
     consent["again"] = [*consent.get("again", []), body.consent.model_dump() | {"by": user["name"], "at": now()}]
-    request.app.state.live.close(record_id)  # an earlier sitting that nobody ended
+    if record["status"] == "ready":  # otherwise it may be going on in another window
+        request.app.state.live.close(record_id)  # an earlier sitting that nobody ended
     try:
         svc.store.reopen(record, consent=dumps(consent), speakers_hint=body.speakers)
     except ValueError as e:

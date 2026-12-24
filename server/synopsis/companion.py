@@ -92,7 +92,9 @@ class Companion:
                 size += len(line.text)
         if size < ENOUGH:
             return False
-        last = next(reversed(self._store.passages(self._record_id)), None)
+        # What was written before the record was continued stays as it is
+        since = self._store.db.value("SELECT joined_ms FROM records WHERE id = ?", self._record_id)
+        last = next((p for p in reversed(self._store.passages(self._record_id)) if p["start_ms"] >= since), None)
         going_on = last["title"] if last and len(last["points"]) < FULL else ""
         found = next_passage(self._writer, fresh, going_on)
         self._summed = start[ids[fresh[-1].number]]
