@@ -187,10 +187,13 @@ test("a number that another model heard differently waits for a person @phone", 
   await uploadTalk(page);
   const talk = page.getByRole("tab", { name: "원문" });
   if (await talk.isVisible()) await talk.click();
-  const line = page.locator(".line", { hasText: "만 구천 원" }).first();
+  const line = page.locator(".line", { hasText: "만 구천 원" }).last(); // never the first line, so a jump shows
   await expect(line.locator(".misheard")).toContainText("다시 들으니 숫자가 다릅니다: 19000 또는 18000");
+  const [min = 0, sec = 0] = (await line.getByTitle("여기부터 듣기").innerText()).split(":").map(Number);
+  const start = min * 60 + sec;
+  expect(start).toBeGreaterThan(0);
   await line.getByRole("button", { name: "들어 보기" }).click();
-  await expect.poll(() => page.evaluate(() => document.querySelector("audio")?.currentTime ?? 0)).toBeGreaterThan(5);
+  await expect.poll(() => page.evaluate(() => document.querySelector("audio")?.currentTime ?? 0)).toBeGreaterThan(start);
   await line.getByRole("button", { name: "적힌 숫자가 맞음" }).click();
   await expect(line.locator(".misheard")).toHaveCount(0);
 });
