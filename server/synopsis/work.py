@@ -511,6 +511,8 @@ class Workers:
                     audit.log(db, user, "logout", detail="회사 계정이 없어지거나 막힘")
             except (RuntimeError, OSError) as e:
                 log.error("Could not ask the directory who has left: %s", e)
+        else:  # company accounts were turned off, and nobody checks any more who has left
+            db.run("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE directory != '')")
 
     def _clean(self, record_id: str, action: str, why: str) -> None:
         try:

@@ -7,6 +7,7 @@ import pytest
 from conftest import PASSWORD
 from fastapi.testclient import TestClient
 from synopsis import directory
+from synopsis.api import people
 from synopsis.config import Config
 from synopsis.directory import Directory, DirectoryError, Person, _escaped, _person
 
@@ -35,8 +36,9 @@ class FakeDirectory(Directory):
 
 
 @pytest.fixture
-def company(svc):
+def company(svc, monkeypatch):
     svc.directory = svc.workers.directory = FakeDirectory()
+    monkeypatch.setattr(people, "FAILS_AFTER", 0)
     return svc.directory
 
 
@@ -80,7 +82,9 @@ def test_a_login_given_to_somebody_else_does_not_open_the_old_records(app, boss,
     assert new.get(f"/api/records/{record}").status_code == 404
     assert old.get("/api/records").status_code == 401
     logins = {u["login"]: u["active"] for u in boss.get("/api/admin/users").json()}
-    assert logins["kim"] == 1 and any(k.startswith("kim~") and not v for k, v in logins.items())
+    assert logins["kim"] == 1 and any(k.startswith("kim~") for k in logins)
+    company.people["kim2"] = ("objectGUID:01", "kim pass 7")  # still there, under a new login
+    assert enter(app, "kim2", "kim pass 7")[0].get(f"/api/records/{record}").status_code == 200
 
 
 def test_a_new_login_for_the_same_person_keeps_the_records(app, boss, company):
@@ -100,6 +104,20 @@ def test_people_who_leave_are_signed_out(svc, app, boss, company):
     svc.workers.sweep()
     assert kim.get("/api/records").status_code == 401
     assert lee.get("/api/records").status_code == boss.get("/api/records").status_code == 200
+
+
+def test_turning_company_accounts_off_signs_everyone_out(svc, app, boss, company):
+    kim, _ = enter(app, "kim", "kim pass 7")
+    svc.directory = svc.workers.directory = None
+    svc.workers.sweep()
+    assert kim.get("/api/records").status_code == 401
+    assert boss.get("/api/records").status_code == 200
+
+
+def test_spaces_around_a_login_are_not_a_fresh_start_for_guessing(app, boss, company):
+    for n in range(5):
+        assert enter(app, " " * n + "kim", "nope")[1].status_code == 401
+    assert enter(app, "kim ", "nope")[1].status_code == 429
 
 
 def test_an_administrator_can_still_shut_a_company_account_out(app, boss, company):
@@ -122,9 +140,15 @@ def test_a_person_needs_a_lasting_id():
     class Row(dict):
         dn = "CN=kim"
 
-    assert _person(Row(cn=["kim"], uid=["kim"])) is None
-    disabled = _person(Row(objectGUID=[b"\x01\xff"], sAMAccountName=["kim"], userAccountControl=[514]))
-    assert disabled.key == "objectGUID:01ff" and disabled.disabled
+    guid = b"5\x00" + bytes(14)
+    assert _person(Row(cn=[b"kim"], uid=[b"kim"])) is None
+    assert _person(Row(objectGUID=[guid[:2]], uid=[b"kim"])) is None
+    kim = {"objectGUID": [guid], "sAMAccountName": [b"2023_01"], "userAccountControl": [512]}
+    fine = _person(Row(kim))
+    assert (fine.key, fine.login, fine.disabled) == (f"objectGUID:{guid.hex()}", "2023_01", False)
+    assert _person(Row(kim, userAccountControl=[514])).disabled
+    assert _person(Row(kim, accountExpires=[132_000_000_000_000_000])).disabled  # 2019
+    assert not _person(Row(kim, accountExpires=[2**63 - 1])).disabled
 
 
 def test_a_server_that_says_nothing_is_not_waited_for(monkeypatch):
@@ -136,7 +160,7 @@ def test_a_server_that_says_nothing_is_not_waited_for(monkeypatch):
         assert time.monotonic() - start < 5
 
 
-@pytest.mark.parametrize("wrong", [{"ldap_url": "http://dc"}, {"ldap_base": ""}, {"ldap_filter": "(uid=kim)"}])
+@pytest.mark.parametrize("wrong", [{"ldap_url": "ldap://dc"}, {"ldap_base": ""}, {"ldap_filter": "(uid=kim)"}])
 def test_settings_that_cannot_work_stop_the_server(wrong):
     with pytest.raises(ValueError):
         Directory(Config(**{"ldap_url": "ldaps://dc.corp.test", "ldap_base": "DC=corp"} | wrong))

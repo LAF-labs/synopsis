@@ -26,7 +26,10 @@ log = logging.getLogger("synopsis")
 TIMEOUT = 10  # seconds, for each step
 LOGIN = re.compile(r"[A-Za-z0-9._-]{2,40}")
 _IDS = ("objectGUID", "entryUUID")  # Active Directory, everything else
-_ASKED = [*_IDS, "sAMAccountName", "uid", "displayName", "cn", "userAccountControl"]
+_NAMES = ["sAMAccountName", "uid", "displayName", "cn"]
+_ASKED = [*_IDS, *_NAMES, "userAccountControl", "accountExpires"]
+_NEVER = (0, 2**63 - 1)  # in accountExpires, which counts 100 ns since 1601
+_1601 = 11_644_473_600
 _DISABLED = 2  # in userAccountControl
 _BUNDLES = ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt")
 
@@ -41,29 +44,31 @@ class Person:
     login: str
     name: str
     dn: str
-    disabled: bool
+    disabled: bool  # or past its last day
 
 
 class Directory:
     def __init__(self, cfg: Config):
         self._cfg = cfg
         url = urlsplit(cfg.ldap_url)
-        if url.scheme not in ("ldap", "ldaps") or not url.hostname:
-            raise ValueError("SYNOPSIS_LDAP_URL은 ldaps://이름 또는 ldap://이름이어야 합니다.")
+        if url.scheme != "ldaps" or not url.hostname:
+            raise ValueError(
+                "SYNOPSIS_LDAP_URL은 ldaps://이름이어야 합니다. 비밀번호가 암호화되지 않은 채 오가면 안 됩니다."
+            )
         if not cfg.ldap_base or "{login}" not in cfg.ldap_filter:
             raise ValueError("SYNOPSIS_LDAP_BASE를 적고, SYNOPSIS_LDAP_FILTER에는 {login}을 넣어 주세요.")
-        self._tls_first = url.scheme == "ldaps"
-        self._host, self._port = url.hostname, url.port or (636 if self._tls_first else 389)
+        query = cfg.ldap_filter
+        self._filter = query if query.startswith("(") else f"({query})"
+        self._host, self._port = url.hostname, url.port or 636
         self.name = f"{self._host}:{self._port}"
 
     def _connect(self, user: str, password: str) -> Any:
         bonsai = _bonsai()
-        private_addresses(self._host, self._port)
-        if self._tls_first:
-            self._shake_hands()
-        scheme = "ldaps" if self._tls_first else "ldap"
-        client = bonsai.LDAPClient(f"{scheme}://{self._host}:{self._port}", tls=not self._tls_first)  # else StartTLS
+        private_addresses(self._host, self._port, always=True)
+        self._shake_hands()
+        client = bonsai.LDAPClient(f"ldaps://{self._host}:{self._port}")
         client.set_cert_policy("demand")
+        client.set_raw_attributes([*_IDS, *_NAMES])  # else an id or a login that looks like a number becomes one
         if ca := self._cfg.ldap_ca or next((b for b in _BUNDLES if Path(b).exists()), ""):
             if not Path(ca).is_file():
                 raise DirectoryError(f"회사 계정 서버의 인증서 파일이 없습니다: {ca}")
@@ -95,14 +100,14 @@ class Directory:
 
     def find(self, login: str) -> Person | None:
         """The one person with this login, if they may use Synopsis."""
-        found = self._find(self._cfg.ldap_filter.replace("{login}", _escaped(login.encode(), plain=True)))
+        found = self._find(self._filter.replace("{login}", _escaped(login.encode(), plain=True)))
         return found[0] if len(found) == 1 else None
 
     def still(self, key: str) -> bool:
         """Whether this person is still there, not disabled, and still let in by the filter."""
         attribute, _, value = key.partition(":")
         wanted = _escaped(bytes.fromhex(value)) if attribute == "objectGUID" else value
-        found = self._find(f"(&{self._cfg.ldap_filter.replace('{login}', '*')}({attribute}={wanted}))")
+        found = self._find(f"(&{self._filter.replace('{login}', '*')}({attribute}={wanted}))")
         return len(found) == 1 and not found[0].disabled
 
     def sign_in(self, login: str, password: str) -> Person | None:
@@ -151,16 +156,21 @@ def _person(row: Any) -> Person | None:
     def first(name: str) -> Any:
         return next(iter(row.get(name) or []), None)
 
-    for attribute in _IDS:
-        if value := first(attribute):
-            key = f"{attribute}:{value.hex() if isinstance(value, bytes) else value}"
-            break
+    def text(name: str) -> str:
+        return (first(name) or b"").decode(errors="replace")
+
+    if len(first("objectGUID") or b"") == 16:
+        key = f"objectGUID:{first('objectGUID').hex()}"
+    elif text("entryUUID"):
+        key = f"entryUUID:{text('entryUUID')}"
     else:
         log.error("The directory gives no lasting id (objectGUID or entryUUID) to the account that may look people up")
         return None
-    login = str(first("sAMAccountName") or first("uid") or "")
-    name = " ".join(str(first("displayName") or first("cn") or login).split())[:60]
-    return Person(key, login, name, str(row.dn), bool(int(first("userAccountControl") or 0) & _DISABLED))
+    login = text("sAMAccountName") or text("uid")
+    name = " ".join((text("displayName") or text("cn") or login).split())[:60]
+    ends = int(first("accountExpires") or 0)
+    disabled = bool(int(first("userAccountControl") or 0) & _DISABLED)
+    return Person(key, login, name, str(row.dn), disabled or (ends not in _NEVER and ends / 1e7 - _1601 < now()))
 
 
 class Taken(RuntimeError):
@@ -178,7 +188,7 @@ def admit(db: Database, person: Person, typed: str) -> tuple[dict[str, Any] | No
             raise Taken("같은 아이디를 쓰는 Synopsis 계정이 있습니다. 관리자에게 알려 주세요.")
         if other:  # the login has gone to somebody else: the one before keeps the records, not the login
             old = f"{login[:30]}~{secrets.token_hex(3)}"
-            con.execute("UPDATE users SET login = ?, active = 0 WHERE id = ?", (old, other["id"]))
+            con.execute("UPDATE users SET login = ? WHERE id = ?", (old, other["id"]))
             end_sessions(db, other["id"])
         if user:
             con.execute("UPDATE users SET login = ? WHERE id = ?", (login, user["id"]))

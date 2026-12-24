@@ -1118,6 +1118,7 @@
 
 /* ---- tables and lists of settings */
 .table {
+  word-break: keep-all; /* a name must not fall apart into letters on a phone */
   width: 100%;
   border-collapse: collapse;
   background: var(--paper);

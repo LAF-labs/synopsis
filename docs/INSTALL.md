@@ -82,7 +82,7 @@ Active Directory나 다른 LDAP 서버의 아이디와 비밀번호로 들어올
 | `SYNOPSIS_ASR` | `whisper` | `whisper`, `qwen3`, `openai`(GPU 전사 서버) |
 | `SYNOPSIS_ASR_URL`, `SYNOPSIS_ASR_MODEL` | 없음, `whisper-large-v3` | `openai`일 때의 서버 |
 | `SYNOPSIS_SECOND` | `auto` | 숫자를 다시 들을 모델. `auto`는 받아쓰기에 쓰지 않은 쪽, 그 밖에 `whisper`, `qwen3`, `off` |
-| `SYNOPSIS_LDAP_URL` | 없음 | 회사 계정 서버. `ldaps://dc.corp.local`. `ldap://`이면 StartTLS로 암호화합니다 |
+| `SYNOPSIS_LDAP_URL` | 없음 | 회사 계정 서버. `ldaps://dc.corp.local`. 암호화하지 않는 `ldap://`는 받지 않습니다 |
 | `SYNOPSIS_LDAP_BASE`, `SYNOPSIS_LDAP_USER`, `SYNOPSIS_LDAP_PASSWORD` | 없음 | 찾을 곳과 조회 계정 |
 | `SYNOPSIS_LDAP_FILTER` | `(&(objectClass=user)(sAMAccountName={login}))` | 들어올 수 있는 사람. Active Directory가 아니면 `(&(objectClass=inetOrgPerson)(uid={login}))`처럼 바꿉니다 |
 | `SYNOPSIS_LDAP_CA` | 서버의 기본 목록 | 계정 서버의 인증서를 발급한 기관의 인증서 파일 |

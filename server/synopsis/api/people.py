@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import shutil
+import time
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -14,6 +15,7 @@ from ..db import now
 from .deps import Admin, Log, Me, SignedIn, Svc
 
 router = APIRouter()
+FAILS_AFTER = 1.0  # seconds
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 Login = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9._-]{2,40}$")]
 Password = Annotated[str, StringConstraints(max_length=200)]
@@ -118,20 +120,19 @@ def _company_user(svc: Svc, log: Log, login: str, password: str) -> dict | None:
 
 @router.post("/login")
 def login(body: SignIn, request: Request, response: Response, svc: Svc, log: Log) -> dict:
-    keys = (f"login:{body.login.lower()[:40]}", f"ip:{request.client.host if request.client else ''}")
+    began, name = time.monotonic(), body.login.strip()
+    keys = (f"login:{name.lower()[:40]}", f"ip:{request.client.host if request.client else ''}")
     if wait := svc.brake.wait(*keys):
         raise HTTPException(429, f"비밀번호를 여러 번 틀렸습니다. {wait}초 뒤에 다시 해 주세요.")
-    user = auth.sign_in(svc.db, body.login, body.password)
+    user = auth.sign_in(svc.db, name, body.password)
     # An account of Synopsis itself is never handed to a company account with the same login.
-    if (
-        not user
-        and svc.directory
-        and not svc.db.value("SELECT 1 FROM users WHERE login = ? AND directory = ''", body.login)
-    ):
-        user = _company_user(svc, log, body.login.strip(), body.password)
+    if not user and svc.directory and not svc.db.value("SELECT 1 FROM users WHERE login = ? AND directory = ''", name):
+        user = _company_user(svc, log, name, body.password)
     if not user:
         svc.brake.failed(*keys)
-        log(None, "login_failed", detail=body.login[:40])
+        log(None, "login_failed", detail=name[:40])
+        if svc.directory:  # how long it took would tell which logins exist, and where
+            time.sleep(max(0.0, FAILS_AFTER - (time.monotonic() - began)))
         raise HTTPException(401, "아이디나 비밀번호가 맞지 않습니다.")
     svc.brake.passed(*keys)
     log(user, "login")
