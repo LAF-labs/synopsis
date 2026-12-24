@@ -54,6 +54,13 @@ class Config:
     )
     ldap_ca: str = field(default_factory=lambda: _env("LDAP_CA", ""))  # the certificate authority of that server
 
+    # Or a sign-in server in the building that speaks OpenID Connect
+    oidc_issuer: str = field(default_factory=lambda: _env("OIDC_ISSUER", ""))
+    oidc_client: str = field(default_factory=lambda: _env("OIDC_CLIENT", ""))
+    oidc_secret: str = field(default_factory=lambda: _env("OIDC_SECRET", ""), repr=False)
+    oidc_scopes: str = field(default_factory=lambda: _env("OIDC_SCOPES", "") or "openid profile")
+    oidc_ca: str = field(default_factory=lambda: _env("OIDC_CA", ""))
+
     # Model servers must be on a private address unless this is turned on.
     allow_public_models: bool = field(default_factory=lambda: _flag("ALLOW_PUBLIC_MODELS", False))
     # Browsers only allow the microphone over HTTPS or on localhost, so secure cookies are the default.

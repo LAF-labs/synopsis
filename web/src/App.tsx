@@ -41,6 +41,13 @@ export function App() {
     return () => window.removeEventListener("synopsis:signed-out", refresh);
   }, [refresh]);
 
+  useEffect(() => {
+    if (!start?.user || !new URLSearchParams(location.search).has("entered")) return;
+    const back = sessionStorage.getItem("synopsis.back") ?? "/";
+    sessionStorage.removeItem("synopsis.back");
+    go(back, true);
+  }, [start]);
+
   let page: ReactNode = null;
   if (path === "/design") page = <DesignPage />;
   else if (problem && !start)
@@ -100,7 +107,8 @@ export function Top({ at }: { at: string }) {
   const { user, refresh } = useHere();
   const [open, setOpen] = useState<"" | "look" | "password">("");
   const leave = () =>
-    api.post("/logout").then(() => {
+    api.post<{ next: string | null }>("/logout").then(({ next }) => {
+      if (next) return location.assign(next); // out of the company's sign-in server too
       go("/");
       refresh();
     }, fail);

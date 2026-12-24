@@ -1,7 +1,9 @@
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 import { api } from "../api";
 import { Dialog } from "../parts/Dialog";
 import { say } from "../parts/toast";
+import { go } from "../router";
+import type { Start } from "../types";
 
 /** The left half shows the product at work: what was said, and the one line that came out of it. */
 function Door({ children }: { children: ReactNode }) {
@@ -59,18 +61,62 @@ const Problem = ({ text }: { text: string }) => (
   </p>
 );
 
-export function SignInPage({ place, company, onDone }: { place: string; company: boolean; onDone: () => void }) {
+const REFUSED: Record<string, string> = {
+  away: "회사 로그인 서버에 연결할 수 없습니다. 잠시 뒤에 다시 해 보고, 계속되면 관리자에게 알려 주세요.",
+  again: "로그인을 마치지 못했습니다. 다시 눌러 주세요.",
+  no: "회사 로그인 서버가 Synopsis 사용을 허락하지 않았습니다. 회사 전산 담당자에게 물어보세요.",
+  closed: "이 계정은 Synopsis에서 막혀 있습니다. 관리자에게 물어보세요.",
+  taken: "같은 아이디를 쓰는 Synopsis 계정이 있습니다. 관리자에게 알려 주세요.",
+};
+
+/** To the company's sign-in server. It brings people back to the first page, and `App` from there to where they were. */
+function leave(afresh: boolean) {
+  sessionStorage.setItem("synopsis.back", location.pathname);
+  location.assign(`/api/company${afresh ? "?afresh=1" : ""}`);
+}
+
+export function SignInPage({ place, company, onDone }: { place: string; company: Start["company"]; onDone: () => void }) {
   const [login, setLogin] = useState("");
   const [password, setPassword] = useState("");
   const { error, busy, submit } = useSend(() => api.post("/login", { login: login.trim(), password }), onDone);
+  const [refused] = useState(() => new URLSearchParams(location.search).get("refused") ?? "");
+  useEffect(() => {
+    if (refused) go(location.pathname, true); // said once, not again after a reload
+  }, [refused]);
+  const own = (
+    <>
+      <Input label="아이디" name="login" autoComplete="username" autoCapitalize="none" autoFocus required value={login} onChange={(e) => setLogin(e.target.value)} />
+      <Input label="비밀번호" name="password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+      <Problem text={error} />
+    </>
+  );
+  if (company === "sso")
+    return (
+      <Door>
+        <form onSubmit={submit}>
+          <h1>{place ? `${place} Synopsis` : "Synopsis"}</h1>
+          <Problem text={REFUSED[refused] ?? ""} />
+          <button type="button" className="btn" onClick={() => leave(["no", "closed", "taken"].includes(refused))}>
+            회사 계정으로 로그인
+          </button>
+          <details>
+            <summary>Synopsis 아이디로 로그인</summary>
+            <div>
+              {own}
+              <button className="btn plain" disabled={busy}>
+                로그인
+              </button>
+            </div>
+          </details>
+        </form>
+      </Door>
+    );
   return (
     <Door>
       <form onSubmit={submit}>
         <h1>{place ? `${place} Synopsis` : "Synopsis"}</h1>
         {company && <p>회사 PC에 로그인할 때 쓰는 아이디와 비밀번호로 들어올 수 있습니다.</p>}
-        <Input label="아이디" name="login" autoComplete="username" autoCapitalize="none" autoFocus required value={login} onChange={(e) => setLogin(e.target.value)} />
-        <Input label="비밀번호" name="password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
-        <Problem text={error} />
+        {own}
         <button className="btn" disabled={busy}>
           로그인
         </button>

@@ -19,6 +19,7 @@ from .db import Database
 from .directory import make_directory
 from .records import NEW, PAUSED, READY, RECORDING, REOPENING, NotFound, Store
 from .speech.asr import Desk
+from .sso import make_sso
 from .vault import Vault
 from .work import Workers
 from .writer.llm import Writer, WriterError
@@ -45,8 +46,8 @@ def build_services(cfg: Config) -> Services:
     db = Database(cfg.data_dir / "synopsis.db", vault.database_key())
     store = Store(cfg, db, vault)
     desk, writer = Desk(cfg), Writer(cfg)
-    directory = make_directory(cfg)
-    return Services(cfg, db, store, desk, writer, Workers(store, desk, writer, directory), Brake(), directory)
+    directory, sso = make_directory(cfg), make_sso(cfg)
+    return Services(cfg, db, store, desk, writer, Workers(store, desk, writer, directory, sso), Brake(), directory, sso)
 
 
 def create_app(services: Services | None = None) -> FastAPI:
