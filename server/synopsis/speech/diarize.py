@@ -46,7 +46,7 @@ class Pyannote:
             assert child.stdin and child.stdout
             try:
                 with contextlib.suppress(BrokenPipeError):  # what went wrong shows below
-                    child.stdin.write(samples.astype(np.float32).data)
+                    child.stdin.write(np.ascontiguousarray(samples, np.float32).data)
                     child.stdin.close()
                 found = None
                 for line in child.stdout:
@@ -118,7 +118,7 @@ class Nemotron:
                 return merge_voices(self._cfg, samples, turns, speakers)
             if speakers and found < speakers:  # it cannot be told how many there are, the other method can
                 return Pyannote(self._cfg).turns(samples, speakers, progress)
-        except FileNotFoundError as e:
+        except (FileNotFoundError, RuntimeError) as e:
             log.warning("The number of speakers is not applied: %s", e)
         return turns
 

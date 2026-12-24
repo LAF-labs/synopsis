@@ -14,7 +14,17 @@ from synopsis.relay import open_way
 from synopsis.speech.asr import clean
 from synopsis.speech.diarize import FRAME_MS, Pyannote, join_alike, segments, speech_map
 from synopsis.writer.llm import Writer, WriterError
-from synopsis.writer.notes import CHANGED, Item, Line, _relevant, _settle, _without_repeats, split, tidy, write_note
+from synopsis.writer.notes import (
+    CHANGED,
+    Item,
+    Line,
+    _as_it_happened,
+    _relevant,
+    _without_repeats,
+    split,
+    tidy,
+    write_note,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -195,6 +205,15 @@ def test_signs_of_life_are_not_an_answer():
         writer.ask("", "", {})
 
 
+def test_a_server_that_fails_halfway_says_so():
+    events = {"content-type": "text/event-stream"}
+    broken = httpx.Response(200, headers=events, text='data: {"error": {"code": 500}}\n\n')
+    with pytest.raises(WriterError, match="답하다가 오류"):
+        writer_that(lambda _: broken).ask("", "", {})
+    text = 'data: {"choices": [{"delta": {"content": "{}"}}]}\n\ndata: {"choices": null}\n\n'
+    assert writer_that(lambda _: httpx.Response(200, headers=events, text=text)).ask("", "", {}) == {}
+
+
 def test_an_odd_separator_within_an_answer():
     line = json.dumps({"choices": [{"delta": {"content": '{"a": "b\u2028c"}'}}]}, ensure_ascii=False)
     reply = httpx.Response(200, headers={"content-type": "text/event-stream"}, text=f"data: {line}\n\n")
@@ -295,16 +314,54 @@ def test_who_and_when_are_facts_too():
     assert item.extra == {"due": "금요일까지", "who": "김 대리"} and item.cites == [40, 44]
 
 
-def test_nothing_changed_when_who_when_and_how_much_are_the_same():
-    def marks(due):
-        rows = [
-            (0, Item("tasks", "보일러 밸브를 갈기", [2], {"due": "1월 6일"})),
-            (1, Item("tasks", "보일러 벨브 갈기", [20], {"due": due})),
-        ]
-        return [CHANGED in i.flags for i in _settle(PartByPart([], lambda a, b: "바뀜"), "", rows, True)]
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("견적서를 금요일까지 받기로 함", "견적서를 월요일까지 받기로 함"),
+        ("혈압약을 먹을 것", "혈압약을 먹지 말 것"),
+        ("약을 세 번 먹기로 함", "약을 두 번 먹기로 함"),
+        ("체험 기간을 3주로 함", "체험 기간을 3일로 함"),
+        ("A업체와 계약하기로 함", "B업체와 계약하기로 함"),
+    ],
+)
+def test_a_wrong_word_of_the_model_takes_no_fact_away(one, other):
+    assert len(long_note([[(one, [2])], [(other, [16])]], lambda a, b: "같음")[0]) == 2
 
-    assert marks("1월 6일") == [False, False]
-    assert marks("1월 9일") == [True, False]
+
+def test_a_change_in_what_everyone_talks_about_is_found():
+    first = [(f"출시일을 {n}월 12일로 정함", [2]) for n in range(1, 8)]
+    _, writer = long_note([first, [("출시일을 7월 19일로 정함", [16])]], lambda a, b: "다름")
+    assert writer.asked and "앞: 출시일을 7월 12일로 정함\n    뒤: 출시일을 7월 19일로 정함" in writer.asked[0]
+
+
+def test_a_task_without_a_date_joins_the_latest():
+    rows = [
+        (n, Item("tasks", "견적서 받기", [n * 10 + 1], {"due": due})) for n, due in enumerate(["금요일", "월요일", ""])
+    ]
+    assert [(i.extra["due"], i.cites) for _, i in _without_repeats(rows)] == [("금요일", [1]), ("월요일", [11, 21])]
+
+
+def test_the_note_stays_when_the_parts_cannot_be_compared():
+    def judged(a, b):
+        raise WriterError("안 됨")
+
+    parts = [[("벨트를 모두 바꾸기로 함", [2])], [("벨트를 전부 바꾸기로 함", [20])]]
+    assert len(long_note(parts, judged)[0]) == 2
+
+
+def test_a_timeline_is_in_the_order_things_happened():
+    class Orders:
+        budget = 1000
+
+        def __init__(self, order):
+            self.order = order
+
+        def ask(self, system, prompt, schema):
+            return {"order": self.order}
+
+    items = [Item("facts", "분쟁이 시작됨", [2], {"when": "2024년"}), Item("facts", "계약함", [20], {"when": "2021년"})]
+    assert _as_it_happened(Orders([1, 0]), "", items) == items[::-1]
+    assert _as_it_happened(Orders([1, 1]), "", items) == items  # never at the price of a row
 
 
 def test_the_same_words_in_every_part_are_written_once():

@@ -85,8 +85,13 @@ class Writer:
                 data = line.removeprefix("data:").strip()
                 words = ""
                 if line.startswith("data:") and data != "[DONE]":
+                    event = json.loads(data)
+                    if event.get("error"):  # it had said 200 before
+                        raise WriterError(
+                            "정리 모델이 답하다가 오류를 냈습니다. 관리자에게 모델 서버를 확인해 달라고 하세요."
+                        )
                     # A report on the use of tokens has no choices
-                    words = "".join(c["delta"].get("content") or "" for c in json.loads(data)["choices"])
+                    words = "".join((c.get("delta") or {}).get("content") or "" for c in event.get("choices") or [])
                 if words:
                     said.append(words)
                     last = time.monotonic()

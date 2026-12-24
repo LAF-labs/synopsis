@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .check import UNITS, missing_numbers, unsaid
-from .llm import Writer
+from .check import UNITS, missing_numbers, spoken_numbers, unsaid
+from .llm import Writer, WriterError
+
+log = logging.getLogger("synopsis")
 
 SYSTEM = """당신은 대화를 듣고 기록을 정리하는 서기입니다. 아래 규칙을 지킵니다.
 - 대화에 나온 말만 적습니다. 추측, 일반 상식, 조언을 보태지 않습니다.
@@ -40,7 +43,12 @@ SYSTEM = SYSTEM.format(**_NOTE)
 
 CHANGED = "뒤에서 바뀐 것 같습니다"
 EXTRA = 200  # letters in who, due and when
-_HARD = re.compile(r"\d+|안 |않|못|없|말고|취소")  # where one letter makes another fact
+# Where one word makes another fact, next to the numbers
+_FACTS = re.compile(
+    r"\d[\d,.]*\s?[가-힣%]?|[A-Za-z]+|[월화수목금토일]요일|오늘|내일|모레|어제|(?:이번|다음|지난)\s?(?:주|달|해)"
+    r"|오전|오후|아침|점심|저녁"
+)
+_NOT = re.compile(r"(?<![가-힣])[안못] |않|못[하함한]|없|말고|말 것|말기|금지|중단|취소")
 _LABEL = re.compile(r"화자 \d+")
 _UNIT_GAP = re.compile(rf"(?<=\d) (?=(?:{UNITS}|[천만억조%℃]|mg|ml|kg|cm))")
 _PARTICLE_GAP = re.compile(
@@ -216,14 +224,15 @@ def _merge(
     merged: list[Item] = []
     for s in sections:
         mine = [(n, i) for n, part in enumerate(found) for i in part if i.section == s["key"]]
-        merged += _settle(writer, system, _without_repeats(mine), in_order)
-    rows = "\n".join(f"- {i.text}" for i in merged if CHANGED not in i.flags)[: writer.budget]
+        rows = _settle(writer, system, _without_repeats(mine), in_order)
+        merged += _as_it_happened(writer, system, rows) if s.get("shape") == "timeline" else rows
+    listed = "\n".join(f"- {i.text}" for i in merged if CHANGED not in i.flags)[: writer.budget]
     head = {"type": "object", "additionalProperties": False, "required": ["gist", "title"]}
     head["properties"] = {
         "gist": {"type": "string", "maxLength": 200},
         "title": {"type": "string", "maxLength": 40},
     }
-    prompt = f"정리한 기록입니다. gist에는 무엇을 다룬 대화이고 가장 중요한 결과가 무엇인지 두 문장 안으로 적으세요. 모두 늘어놓지 마세요. title에는 20자 안팎의 제목을 적으세요.\n\n{rows}"
+    prompt = f"정리한 기록입니다. gist에는 무엇을 다룬 대화이고 가장 중요한 결과가 무엇인지 두 문장 안으로 적으세요. 모두 늘어놓지 마세요. title에는 20자 안팎의 제목을 적으세요.\n\n{listed}"
     return merged, writer.ask(system, prompt, head)
 
 
@@ -234,7 +243,7 @@ def _without_repeats(rows: Numbered) -> Numbered:
     """The same words in several parts, once. The last place counts: a decision may have been taken back again."""
     kept: Numbered = []
     for part, item in rows:
-        twin = next((k for k in kept if k[0] != part and k[1].text == item.text and _agree(k[1], item)), None)
+        twin = next((k for k in reversed(kept) if k[0] != part and k[1].text == item.text and _agree(k[1], item)), None)
         if twin:
             kept.remove(twin)
             _take_in(item, twin[1])
@@ -244,9 +253,13 @@ def _without_repeats(rows: Numbered) -> Numbered:
 
 def _agree(one: Item, other: Item) -> bool:
     """Whether one row can stand for the other: nothing in it that is a different fact."""
-    return _HARD.findall(one.text) == _HARD.findall(other.text) and all(
+    return _facts(one.text) == _facts(other.text) and all(
         other.extra[k] == v for k, v in one.extra.items() if v and other.extra.get(k)
     )
+
+
+def _facts(text: str) -> tuple[list[str], set[float], bool]:
+    return [f.replace(" ", "") for f in _FACTS.findall(text)], spoken_numbers(text), bool(_NOT.search(text))
 
 
 def _take_in(item: Item, gone: Item) -> None:
@@ -255,17 +268,23 @@ def _take_in(item: Item, gone: Item) -> None:
 
 
 def _alike(rows: Numbered) -> list[tuple[int, int]]:
-    """Rows of different parts that may be about one matter, the closest first."""
+    """Rows of different parts that may be about one matter: for each row the three closest before it."""
     words = [pairs(i.text) for _, i in rows]
     often = Counter(w for row in words for w in row)
     many = max(3, len({part for part, _ in rows}), len(rows) // 5)
-    words = [{w for w in row if often[w] <= many} for row in words]  # what is in many rows says nothing
+    telling = [{w for w in row if often[w] <= many} for row in words]  # what is in many rows says little
     found = []
     for b, (part, _) in enumerate(rows):
+        near = []
         for a in range(b):
-            shared, least = len(words[a] & words[b]), min(len(words[a]), len(words[b]))
-            if rows[a][0] != part and shared >= max(2, 0.25 * least):
-                found.append((shared / least, a, b))
+            if rows[a][0] == part:
+                continue
+            shared, least = len(telling[a] & telling[b]), min(len(telling[a]), len(telling[b]))
+            likeness = shared / least if shared >= max(2, 0.25 * least) else 0
+            whole = len(words[a] & words[b]) / max(len(words[a]), len(words[b]), 1)
+            if likeness or whole >= 0.6:
+                near.append((max(likeness, whole), a, b))
+        found += sorted(near, reverse=True)[:3]
     return [(a, b) for _, a, b in sorted(found, reverse=True)]
 
 
@@ -274,7 +293,7 @@ def _settle(writer: Writer, system: str, rows: Numbered, in_order: bool) -> list
 
     `in_order`: a later row was also said later."""
     items = [i for _, i in rows]
-    judged = _judge(writer, system, items, _alike(rows)[:100])
+    judged = _judge(writer, system, items, _alike(rows))
     instead: dict[int, int] = {}  # the row that stands for one that went
     for a, b in judged["같음"]:
         # The model may be wrong: rows with other numbers, people or dates both stay
@@ -286,10 +305,28 @@ def _settle(writer: Writer, system: str, rows: Numbered, in_order: bool) -> list
             a = instead[a]
         while b in instead:
             b = instead[b]
-        same = items[a].extra == items[b].extra and any(items[a].extra.values()) and _agree(items[a], items[b])
-        if a < b and not same and CHANGED not in items[a].flags:
+        if a < b and CHANGED not in items[a].flags:
             items[a].flags.append(CHANGED)  # the model may be wrong, so a person decides
     return [i for n, i in enumerate(items) if n not in instead]
+
+
+def _as_it_happened(writer: Writer, system: str, items: list[Item]) -> list[Item]:
+    """People do not tell things in the order in which they happened. The model only gives the order."""
+    listed = "\n".join(f"[{n}] {i.extra.get('when') or '때를 말하지 않음'}: {i.text}" for n, i in enumerate(items))
+    if len(items) < 2 or len(listed) > writer.budget:
+        return items
+    prompt = f"대화에서 말한 순서로 적은 일입니다. 실제로 일어난 순서대로 번호를 모두 늘어놓으세요.\n\n{listed}"
+    numbers = {"type": "integer", "minimum": 0, "maximum": len(items) - 1}
+    order = {"type": "array", "items": numbers, "minItems": len(items), "maxItems": len(items)}
+    schema = {"type": "object", "additionalProperties": False, "required": ["order"], "properties": {"order": order}}
+    try:
+        found = writer.ask(system, prompt, schema).get("order")
+    except WriterError as e:
+        log.warning("The timeline stays in the order it was told: %s", e)
+        return items
+    if not isinstance(found, list) or sorted(found) != list(range(len(items))):
+        return items
+    return [items[n] for n in found]
 
 
 def _judge(
@@ -316,7 +353,11 @@ def _judge(
         keys = [str(n) for n in range(1, len(group) + 1)]
         choice = {"type": "string", "enum": list(judged)}
         schema = {"type": "object", "additionalProperties": False, "required": keys}
-        answer = writer.ask(system, prompt, schema | {"properties": dict.fromkeys(keys, choice)})
+        try:
+            answer = writer.ask(system, prompt, schema | {"properties": dict.fromkeys(keys, choice)})
+        except WriterError as e:  # what the parts say is written, and a repeat does less harm than no note
+            log.warning("The parts of a long talk were not compared: %s", e)
+            break
         for key, pair in zip(keys, group, strict=True):
             judged[answer.get(key) if answer.get(key) in judged else "다름"].append(pair)
     return judged
