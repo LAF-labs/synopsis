@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.requests import ClientDisconnect
 
-from .. import export
+from .. import export, move
 from ..db import dumps, now
 from ..gather import gather
 from ..records import FAILED, LEVELS, NAMES, NEW, PAUSED, READY, RECORDING, WORKING, form_of
@@ -656,7 +656,7 @@ def export_record(
     user: Me,
     svc: Svc,
     log: Log,
-    format: Literal["docx", "txt", "md"] = "docx",
+    format: Literal["docx", "txt", "md", "json"] = "docx",
     note: bool = True,
     transcript: bool = True,
     masked: bool = True,
@@ -664,12 +664,15 @@ def export_record(
 ) -> Response:
     record = _settled(svc.store.access(record_id, user, "view" if transcript else "note"))
     options = export.Options(note=note, transcript=transcript, masked=masked, sheet=sheet)
-    paper = export.build(svc.store.full(record), options, svc.store.settings()["place"])
+    full, place = svc.store.full(record), svc.store.settings()["place"]
+    paper = export.build(full, options, place)
     parts = [name for name, on in (("정리", note), ("원문", transcript)) if on]
     log(user, "record_export", record_id, f"{format}, {'+'.join(parts)}, 개인번호 {'가림' if masked else '포함'}")
     if format == "docx":
         body = export.to_docx(paper)
         kind = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    elif format == "json":
+        body, kind = dumps(move.document(full, options, place)).encode(), "application/json"
     else:
         body, kind = export.to_text(paper, markdown=format == "md").encode(), "text/plain; charset=utf-8"
     name = "".join(c if c.isalnum() or c in " -_()" else "_" for c in paper.title).strip() or "기록"

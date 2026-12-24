@@ -42,6 +42,7 @@ export function ExportDialog({ record, sheet, onClose }: Omit<Props, "act"> & { 
             ["docx", "Word"],
             ["txt", "텍스트"],
             ["md", "Markdown"],
+            ["json", "JSON"],
           ].map(([value, name]) => (
             <label key={value} className="choice">
               <input type="radio" name="format" checked={format === value} onChange={() => setFormat(value as string)} />

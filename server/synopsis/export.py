@@ -50,6 +50,7 @@ class Options:
     transcript: bool = True
     masked: bool = True
     sheet: int = 0  # which paper: 0 is the record's own note
+    checked: bool = False  # only the lines a person has checked
 
 
 @dataclass
@@ -81,6 +82,8 @@ def build(record: dict[str, Any], options: Options, place: str = "") -> Sheet:
     paper = next((s for s in record["sheets"] if s["id"] == options.sheet), record)
     items = [i for i in record["items"] if i["sheet"] == options.sheet]
     checked = [i for i in items if i["checked_at"]]
+    if options.checked:
+        items = checked
     facts = [("일시", when), ("길이", clock(record["duration_ms"]))]
     if place:
         facts.append(("기관", place))
@@ -114,7 +117,7 @@ def build(record: dict[str, Any], options: Options, place: str = "") -> Sheet:
         )
         for u in record["utterances"]
     ]
-    gist = clean(paper["gist"]) if options.note else ""
+    gist = clean(paper["gist"]) if options.note and not options.checked else ""  # nobody checks the summary
     title = record["title"] if paper is record else f"{paper['form']['name']}: {record['title']}"
     return Sheet(clean(title), facts, gist, sections, said if options.transcript else [])
 

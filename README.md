@@ -67,7 +67,7 @@ SYNOPSIS_INSECURE_HTTP=1 .venv/bin/synopsis serve  # http://localhost:8800
 
 ## 문서
 
-[제품 원칙](docs/PRODUCT.md) · [디자인 시스템](docs/DESIGN.md) · [보안](docs/SECURITY.md) · [설치와 운영](docs/INSTALL.md) · [함께 만들기](CONTRIBUTING.md)
+[제품 원칙](docs/PRODUCT.md) · [디자인 시스템](docs/DESIGN.md) · [보안](docs/SECURITY.md) · [다른 프로그램과 잇기](docs/CONNECT.md) · [설치와 운영](docs/INSTALL.md) · [함께 만들기](CONTRIBUTING.md)
 
 ## 라이선스
 

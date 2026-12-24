@@ -692,6 +692,8 @@ class Workers:
         ):
             self.add(r["id"], "translation")
         db.run("DELETE FROM sessions WHERE seen_at < ?", now() - self.store.cfg.session_hours * 3600)
+        # What no program came for, and the traces of what was taken
+        db.run("DELETE FROM outbox WHERE sent_at < ?", now() - 7 * 86400)
         self.sign_out_gone()
 
     def sign_out_gone(self) -> None:

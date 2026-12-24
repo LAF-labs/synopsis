@@ -10,6 +10,7 @@ import type { Reading } from "../parts/Passage";
 import { NoteSheet } from "../record/NoteSheet";
 import { Player } from "../record/Player";
 import { TalkSheet } from "../record/TalkSheet";
+import { MoveDialog } from "../record/Move";
 import { AgainDialog, ContinueDialog, ExportDialog, FolderDialog, PaperDialog, ReplaceDialog, RewriteDialog, ShareDialog } from "../record/dialogs";
 import { Link, go } from "../router";
 import type { RecordData, Utterance } from "../types";
@@ -175,7 +176,7 @@ function under(all: Utterance[], ms: number): number {
   return all[low - 1]?.id ?? -1;
 }
 
-type Window = "" | "export" | "share" | "folder" | "paper" | "rewrite" | "again" | "continue" | "replace" | "audio";
+type Window = "" | "export" | "move" | "share" | "folder" | "paper" | "rewrite" | "again" | "continue" | "replace" | "audio";
 
 function Opened({ record, load }: { record: RecordData; load: () => Promise<void> }) {
   const { user } = useHere();
@@ -311,6 +312,7 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
             {!locked && menu("낱말 한꺼번에 바꾸기", "replace")}
             {!locked && !record.joined_ms && menu("다시 정리하거나 양식 바꾸기", "rewrite")}
             {own && !locked && !record.joined_ms && record.audio === "kept" && menu("다시 받아쓰기", "again")}
+            {record.status !== "working" && menu("다른 프로그램으로 옮기기", "move")}
             <button type="button" onClick={() => window.print()}>
               인쇄
             </button>
@@ -450,6 +452,7 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
         </aside>
       )}
       {open === "export" && <ExportDialog record={record} sheet={sheet} onClose={close} />}
+      {open === "move" && <MoveDialog record={record} sheet={sheet} onClose={close} />}
       {open === "folder" && <FolderDialog {...{ record, act }} onClose={close} />}
       {open === "paper" && <PaperDialog {...{ record, act }} onMade={setSheet} onClose={close} />}
       {open === "share" && <ShareDialog record={record} onClose={close} />}

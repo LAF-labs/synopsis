@@ -22,6 +22,8 @@ ACTIONS = {
     "record_edit": "기록 수정",
     "record_export": "내보내기",
     "record_copy": "복사",
+    "record_send": "다른 프로그램으로 보냄",
+    "record_taken": "다른 프로그램이 가져감",
     "record_share": "공유 변경",
     "folder_share": "폴더 공유 변경",
     "record_ask": "기록에 묻기",

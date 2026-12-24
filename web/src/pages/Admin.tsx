@@ -6,10 +6,12 @@ import { Dialog } from "../parts/Dialog";
 import { fail, say } from "../parts/toast";
 import { Link } from "../router";
 import type { Settings, User } from "../types";
+import { Programs } from "./Programs";
 
 const TABS = [
   ["", "사람"],
   ["keep", "보관과 동의"],
+  ["programs", "다른 프로그램"],
   ["log", "접근 기록"],
   ["system", "상태"],
 ] as const;
@@ -27,7 +29,7 @@ export function AdminPage({ tab }: { tab: string }) {
           ))}
         </nav>
       </div>
-      {tab === "keep" ? <Keep /> : tab === "log" ? <AccessLog /> : tab === "system" ? <System /> : <Users />}
+      {tab === "keep" ? <Keep /> : tab === "programs" ? <Programs /> : tab === "log" ? <AccessLog /> : tab === "system" ? <System /> : <Users />}
     </main>
   );
 }
