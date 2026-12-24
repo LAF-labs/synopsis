@@ -185,7 +185,8 @@ def writer_that(answers) -> Writer:
 
 def test_an_answer_is_taken_word_by_word():
     def in_pieces(request):
-        assert json.loads(request.content)["stream"] is True
+        asked = json.loads(request.content)
+        assert asked["stream"] is True and asked["reasoning_format"] == "none"
         pieces = [
             {"delta": {"role": "assistant", "content": None}},
             *({"delta": {"content": c}} for c in '{"a": "예산"}'),

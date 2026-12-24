@@ -53,6 +53,8 @@ class Writer:
                 "json_schema": {"name": "answer", "strict": True, "schema": schema},
             },
             "chat_template_kwargs": {"enable_thinking": False},
+            # llama.cpp: some models think all the same, and until they stop nothing holds them to the schema
+            "reasoning_format": "none",
         }
         problem = ""
         for _ in range(2):
