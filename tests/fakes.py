@@ -34,6 +34,24 @@ class FakeEngine:
         return LINES[(self.count - 1) % len(LINES)]
 
 
+class FakeSecond:
+    """Hears the same words as the first model, except for some."""
+
+    name = "시험용 다시 듣기"
+
+    def __init__(self, db):
+        self.db, self.swap = db, {"만 구천": "만 팔천"}
+
+    def transcribe(self, samples, terms, other_language=""):
+        text = self.db.value(
+            "SELECT text FROM utterances u JOIN jobs j USING (record_id) WHERE j.kind = 'listen' AND u.other IS NULL"
+            " ORDER BY j.id, u.start_ms LIMIT 1"
+        )
+        for mine, theirs in self.swap.items():
+            text = text.replace(mine, theirs)
+        return text
+
+
 class FakeDiarizer:
     name = "시험용 화자 구분"
 
@@ -104,7 +122,7 @@ def fake_services(folder, monkeypatch=None, **overrides):
     from synopsis.speech import live
 
     svc = build_services(Config(data_dir=folder / "data", key_file=folder / "key", insecure_http=True, **overrides))
-    svc.desk._engine = FakeEngine()
+    svc.desk._engine, svc.desk._second = FakeEngine(), FakeSecond(svc.db)
     svc.writer = svc.workers.writer = FakeWriter()
 
     def voiced(cfg, samples):

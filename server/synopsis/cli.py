@@ -40,8 +40,7 @@ def models(args: argparse.Namespace) -> None:
     """The only command that uses the internet. Run it once, or copy the models folder by hand."""
     folder = config().models_dir
     folder.mkdir(parents=True, exist_ok=True)
-    default = [k for k in MODELS if k != "qwen3"]
-    for key in args.names or default:
+    for key in args.names or MODELS:
         model = MODELS[key]
         if (folder / model.path).exists():
             print(f"있음    {model.about} ({model.license})")

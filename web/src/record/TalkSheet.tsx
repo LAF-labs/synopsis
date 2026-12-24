@@ -170,6 +170,31 @@ const Line = memo(function Line({ base, u, speakers, locked, lit, cited, playing
               <span>{u.text}</span>
             </p>
             {u.translated && <p className="translated">{u.translated}</p>}
+            {u.doubt && !u.hidden && (
+              <div className="misheard">
+                <p className="doubt">{u.doubt}</p>
+                <p className="small quiet">
+                  다시 들은 말: <span className="said">“{u.other}”</span>
+                </p>
+                <div className="row">
+                  {sound && (
+                    <button type="button" className="btn plain small" onClick={() => onPlay(u.start_ms)}>
+                      <Icon name="play" size={16} /> 들어 보기
+                    </button>
+                  )}
+                  {!locked && (
+                    <>
+                      <button type="button" className="btn plain small" onClick={() => change({ settled: true })}>
+                        적힌 숫자가 맞음
+                      </button>
+                      <button type="button" className="btn plain small" onClick={() => setEditing(true)}>
+                        고치기
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
             {(!locked || cited) && (
               <Tools>
                 {cited && (

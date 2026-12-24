@@ -390,6 +390,7 @@ interface Probe {
 }
 interface Health {
   speech: Probe;
+  second: Probe | null;
   speakers: Probe;
   writer: Probe;
   queue: number;
@@ -415,6 +416,7 @@ function System() {
       <table className="table">
         <tbody>
           {probe("받아쓰기", now.speech)}
+          {now.second && probe("숫자 다시 듣기", now.second)}
           {probe("화자 나누기", now.speakers)}
           {probe("정리", now.writer)}
           <tr>

@@ -55,6 +55,7 @@ class UtteranceChange(BaseModel):
     text: Words | None = None
     speaker: int | None = Field(None, ge=0, le=15)
     hidden: bool | None = None
+    settled: Literal[True] | None = None  # the numbers in it are right as they are
 
 
 class Split(BaseModel):
@@ -339,6 +340,23 @@ def transcribe_again(record_id: str, body: Again, user: Me, svc: Svc, log: Log) 
     return {"ok": True}
 
 
+@router.post("/{record_id}/listen")
+def listen_again(record_id: str, user: Me, svc: Svc, log: Log) -> dict:
+    """Compare the numbers with a second hearing, for a record that has not had one."""
+    record = _settled(svc.store.access(record_id, user, "edit"))
+    if record["audio"] != "kept":
+        raise HTTPException(409, "음성이 없는 기록은 다시 들을 수 없습니다.")
+    try:
+        ready = svc.desk.second is not None
+    except Exception:  # its files are missing or broken; the administrator's page says how
+        ready = False
+    if not ready:
+        raise HTTPException(409, "숫자를 다시 들을 모델이 없습니다. 관리자에게 알려 주세요.")
+    svc.workers.add(record_id, "listen")
+    log(user, "record_edit", record_id, "숫자 다시 듣기")
+    return {"ok": True}
+
+
 @router.post("/{record_id}/write")
 def write_again(record_id: str, body: Again, user: Me, svc: Svc, log: Log) -> dict:
     """The note again, after corrections or with another form."""
@@ -362,6 +380,9 @@ def write_again(record_id: str, body: Again, user: Me, svc: Svc, log: Log) -> di
 def change_utterance(record_id: str, utterance_id: int, body: UtteranceChange, user: Me, svc: Svc, log: Log) -> dict:
     record = _settled(svc.store.access(record_id, user, "edit"))
     changes = body.model_dump(exclude_none=True)
+    if changes.pop("settled", False):
+        svc.store.settle_doubt(record_id, utterance_id)
+        log(user, "record_edit", record_id, "숫자 확인함")
     if changes:
         svc.store.edit_utterance(record_id, utterance_id, user["id"], **changes)
         what = {"text": "원문 고침", "speaker": "화자 바꿈", "hidden": "가리기 바꿈"}
@@ -502,14 +523,12 @@ def change_item(record_id: str, item_id: int, body: ItemChange, user: Me, svc: S
 def check_all(record_id: str, user: Me, svc: Svc, sheet: int = 0) -> dict:
     """Approve every line that has no warning. Lines with one need a look each."""
     _settled(svc.store.access(record_id, user, "edit"))
-    svc.db.run(
-        "UPDATE items SET checked_by = ?, checked_at = ?"
-        " WHERE record_id = ? AND sheet = ? AND checked_at IS NULL AND flags = '[]'",
-        user["id"],
-        now(),
-        record_id,
-        sheet,
-    )
+    with svc.db.write() as con:
+        clear = [i["id"] for i in svc.store.items(record_id) if i["sheet"] == sheet and not i["flags"]]
+        con.executemany(
+            "UPDATE items SET checked_by = ?, checked_at = ? WHERE id = ? AND checked_at IS NULL",
+            [(user["id"], now(), i) for i in clear],
+        )
     return {"ok": True}
 
 

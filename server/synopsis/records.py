@@ -15,6 +15,7 @@ from .audio import BYTES_PER_MS
 from .config import Config
 from .db import Database, dumps, new_id, now
 from .vault import SealedFile, Vault
+from .writer.check import heard_apart, misheard, numbers
 
 NEW, RECORDING, PAUSED, WORKING, READY, FAILED = "new", "recording", "paused", "working", "ready", "failed"
 
@@ -31,6 +32,9 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
+SILENCE = "(들리지 않음)"  # what the other model heard when it heard nothing
+DOUBT = "받아쓴 숫자가 확실하지 않습니다"  # for those who may not read the words
+
 # Whether a person (named twice) may also read the words of record r, not only its note
 WORDS = "(r.owner_id = ? OR EXISTS (SELECT 1 FROM reach a WHERE a.record_id = r.id AND a.user_id = ? AND a.level > 1))"
 
@@ -46,6 +50,24 @@ def correct(text: str, fixes: dict[str, str]) -> str:
         return text
     known = sorted({*fixes, *fixes.values()}, key=len, reverse=True)
     return re.sub("|".join(map(re.escape, known)), lambda m: fixes.get(m[0], m[0]), text)
+
+
+def _split_other(other: str | None, head: str, tail: str) -> tuple[str | None, str | None]:
+    """What the other model heard, for each half of an utterance that is cut in two."""
+    if not other:
+        return other, other
+    spaces = [i for i, c in enumerate(other) if c == " "]
+    at = min(spaces, key=lambda i: abs(i - len(other) * len(head) / len(head + tail)), default=0)
+    halves = other[:at], other[at:].strip()
+    # Not cut, or not in the right place: a doubt too many is better than none
+    return halves if all(halves) and (misheard(head, halves[0]) or misheard(tail, halves[1])) else (other, other)
+
+
+def _settled(old: str, new: str, other: str) -> bool:
+    """Whether changing the words has answered every doubt about the numbers in them."""
+    ours, theirs = heard_apart(new, other) or (set(), set())
+    changed = numbers(new) - numbers(old)
+    return not ours - changed and len(theirs) <= len(ours)
 
 
 class NotFound(LookupError):
@@ -195,10 +217,13 @@ class Store:
         out["owner_name"] = self.db.value("SELECT name FROM users WHERE id = ?", record["owner_id"])
         out["speakers"] = self.db.all("SELECT idx, name, guess FROM speakers WHERE record_id = ? ORDER BY idx", rid)
         out["utterances"] = self.db.all(
-            "SELECT id, start_ms, end_ms, speaker, text, translated, hidden, edited_at IS NOT NULL AS edited FROM utterances"
-            " WHERE record_id = ? ORDER BY start_ms, id",
+            "SELECT id, start_ms, end_ms, speaker, text, translated, hidden, other, edited_at IS NOT NULL AS edited"
+            " FROM utterances WHERE record_id = ? ORDER BY start_ms, id",
             rid,
         )
+        for u in out["utterances"]:
+            u["doubt"] = misheard(u["text"], u["other"]) if u["other"] else ""
+            u["other"] = u["other"] if u["doubt"] or u["other"] is None else ""
         out["notes"] = self.db.all(
             "SELECT n.id, n.at_ms, n.kind, n.text, u.name AS by FROM notes n JOIN users u ON u.id = n.user_id"
             " WHERE record_id = ? ORDER BY at_ms, n.id",
@@ -217,11 +242,23 @@ class Store:
             )
         ]
         out["pending"] = self.pending(rid)
+        out["unheard"] = (
+            self.cfg.second != "off"
+            and record["status"] == READY
+            and record["audio"] == "kept"
+            and "listen" not in out["pending"]
+            and any(u["other"] is None for u in out["utterances"])
+        )
         if record["access"] == "note":
             hidden = {u["id"] for u in out["utterances"] if u["hidden"]}
             out["items"] = [i for i in out["items"] if not i["cites"] or set(i["cites"]) - hidden]
             out |= {k: [] for k in ("utterances", "notes", "questions", "passages")} | {"audio": "none", "context": ""}
-            out["items"] = [i | {"cites": []} for i in out["items"]]
+            # The numbers in question come from the words
+            doubts = set(self.doubts(rid).values())
+            out["items"] = [
+                i | {"cites": [], "flags": list(dict.fromkeys(DOUBT if f in doubts else f for f in i["flags"]))}
+                for i in out["items"]
+            ]
         return out
 
     def passages(self, record_id: str) -> list[dict[str, Any]]:
@@ -241,7 +278,38 @@ class Store:
             " FROM items i LEFT JOIN users u ON u.id = i.checked_by WHERE i.record_id = ? ORDER BY i.pos, i.id",
             record_id,
         )
-        return [r | {k: json.loads(r[k]) for k in ("extra", "cites", "flags")} for r in rows]
+        doubts = self.doubts(record_id)
+        out = [r | {k: json.loads(r[k]) for k in ("extra", "cites", "flags")} for r in rows]
+        return [i | {"flags": i["flags"] + [doubts[c] for c in i["cites"] if c in doubts]} for i in out]
+
+    def doubts(self, record_id: str) -> dict[int, str]:
+        """The utterances in which another model heard other numbers, until a person has decided."""
+        rows = self.db.all("SELECT id, text, other FROM utterances WHERE record_id = ? AND other != ''", record_id)
+        return {r["id"]: doubt for r in rows if (doubt := misheard(r["text"], r["other"]))}
+
+    def heard_again(self, record_id: str, utterance: dict[str, Any], other: str) -> None:
+        """Keep what the other model heard if its numbers differ. Lines approved before that need another look."""
+        doubt = bool(misheard(utterance["text"], other))
+        with self.db.write() as con:
+            done = con.execute(
+                "UPDATE utterances SET other = ? WHERE id = ? AND text = ?",
+                (other if doubt else "", utterance["id"], utterance["text"]),
+            )
+            if doubt and done.rowcount:
+                con.execute(
+                    "UPDATE items SET checked_by = NULL, checked_at = NULL WHERE record_id = ?"
+                    " AND EXISTS (SELECT 1 FROM json_each(items.cites) WHERE value = ?)",
+                    (record_id, utterance["id"]),
+                )
+
+    def settle_doubt(self, record_id: str, utterance_id: int) -> None:
+        """A person listened, and the numbers are right as they are written."""
+        with self.db.write() as con:
+            done = con.execute(
+                "UPDATE utterances SET other = '' WHERE id = ? AND record_id = ?", (utterance_id, record_id)
+            )
+            if not done.rowcount:
+                raise NotFound
 
     def touch(self, record_id: str, **values: Any) -> None:
         values["updated_at"] = now()
@@ -260,7 +328,7 @@ class Store:
             if not done.rowcount:
                 raise NotFound
             if "text" in values:
-                con.execute("UPDATE utterances SET translated = '' WHERE id = ?", (utterance_id,))
+                con.execute("UPDATE utterances SET translated = '', other = '' WHERE id = ?", (utterance_id,))
             if "speaker" in values:
                 con.execute(
                     "INSERT OR IGNORE INTO speakers (record_id, idx) VALUES (?, ?)", (record_id, values["speaker"])
@@ -276,16 +344,24 @@ class Store:
             head, tail = u["text"][:at].rstrip(), u["text"][at:].lstrip()
             if not head or not tail:
                 raise ValueError("문장 가운데에서만 나눌 수 있습니다.")
+            others = _split_other(u["other"], head, tail)
             middle = u["start_ms"] + int((u["end_ms"] - u["start_ms"]) * at / len(u["text"]))
             con.execute(
-                "UPDATE utterances SET text = ?, translated = '', end_ms = ?, edited_by = ?, edited_at = ? WHERE id = ?",
-                (head, middle, user_id, now(), utterance_id),
+                "UPDATE utterances SET text = ?, translated = '', other = ?, end_ms = ?, edited_by = ?, edited_at = ?"
+                " WHERE id = ?",
+                (head, others[0], middle, user_id, now(), utterance_id),
             )
             new = con.execute(
-                "INSERT INTO utterances (record_id, start_ms, end_ms, speaker, text, heard, hidden, edited_by, edited_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?)",
-                (record_id, middle, u["end_ms"], u["speaker"], tail, tail, u["hidden"], user_id, now()),
+                "INSERT INTO utterances (record_id, start_ms, end_ms, speaker, text, heard, other, hidden, edited_by,"
+                " edited_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (record_id, middle, u["end_ms"], u["speaker"], tail, tail, others[1], u["hidden"], user_id, now()),
             ).lastrowid
+            # What was written from the whole now rests on both halves, and so does a doubt about either
+            for i in self.db.all("SELECT id, cites FROM items WHERE record_id = ?", record_id):
+                cites = json.loads(i["cites"])
+                if utterance_id in cites:
+                    cites.insert(cites.index(utterance_id) + 1, new)
+                    con.execute("UPDATE items SET cites = ? WHERE id = ?", (dumps(cites), i["id"]))
             self._mark_stale(con, record_id)
             return new
 
@@ -293,7 +369,7 @@ class Store:
         """Correct a misheard word everywhere in the record, in the transcript and in the note."""
         with self.db.write() as con:
             count = 0
-            for u in self.db.all("SELECT id, text FROM utterances WHERE record_id = ?", record_id):
+            for u in self.db.all("SELECT id, text, other FROM utterances WHERE record_id = ?", record_id):
                 text = correct(u["text"], {old: new})
                 if text != u["text"]:
                     count += u["text"].count(old)
@@ -301,6 +377,8 @@ class Store:
                         "UPDATE utterances SET text = ?, translated = '', edited_by = ?, edited_at = ? WHERE id = ?",
                         (text, user_id, now(), u["id"]),
                     )
+                    if u["other"] and _settled(u["text"], text, u["other"]):
+                        con.execute("UPDATE utterances SET other = '' WHERE id = ?", (u["id"],))
             self._reword(con, record_id, lambda text: correct(text, {old: new}))
             title = self.db.value("SELECT title FROM records WHERE id = ?", record_id)
             con.execute("UPDATE records SET title = ? WHERE id = ?", (correct(title, {old: new}), record_id))

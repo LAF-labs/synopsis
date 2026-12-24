@@ -82,6 +82,8 @@ export interface Utterance {
   translated: string;
   hidden: number;
   edited: number;
+  doubt?: string; // the numbers may be misheard
+  other?: string | null; // what the other model heard then
 }
 
 export interface Note {
@@ -181,4 +183,5 @@ export interface RecordData {
   passages: Passage[];
   sheets: Sheet[];
   pending: string[];
+  unheard: boolean; // the numbers were not compared with a second hearing
 }

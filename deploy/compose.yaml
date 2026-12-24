@@ -31,6 +31,7 @@ services:
       SYNOPSIS_ASR: ${SYNOPSIS_ASR:-whisper}
       SYNOPSIS_ASR_URL: ${SYNOPSIS_ASR_URL:-}
       SYNOPSIS_ASR_MODEL: ${SYNOPSIS_ASR_MODEL:-whisper-large-v3}
+      SYNOPSIS_SECOND: ${SYNOPSIS_SECOND:-auto}
       SYNOPSIS_TIMEZONE: ${SYNOPSIS_TIMEZONE:-Asia/Seoul}
     volumes:
       - data:/data
