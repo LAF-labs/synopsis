@@ -76,6 +76,46 @@ def test_headings_that_are_done_are_saved_before_anything_else(boss, svc, record
     assert seen[0] and seen[0] == after[: len(seen[0])] and len(after) > len(seen[0])
 
 
+def test_headings_go_on_when_the_writer_is_back(boss, svc, record, monkeypatch):
+    rid = done(boss, record["id"])["id"]
+    svc.db.run("DELETE FROM passages WHERE record_id = ?", rid)
+    monkeypatch.setattr(svc.writer, "budget", 60)
+    note = svc.workers.note
+
+    def then_away(record, job):
+        note(record, job)
+        svc.writer.down = True
+
+    monkeypatch.setattr(svc.workers, "note", then_away)
+    asked = between(svc, monkeypatch, "headings", lambda: svc.workers.add(rid, "note"))
+    svc.workers.add(rid, "passages")
+    for _ in range(200):
+        if svc.db.value("SELECT 1 FROM jobs WHERE tries < 0"):
+            break
+        time.sleep(0.02)
+    assert svc.store.passages(rid) and asked.count("headings") == 2
+    svc.writer.down = False
+    svc.workers.sweep()
+    done(boss, rid)
+    # One part before, one in vain, and every part but the first now
+    assert asked.count("headings") == 1 + len(split(transcript_lines(svc.store, rid)[0], 60, overlap=0))
+
+
+def test_headings_of_lines_that_were_hidden_meanwhile_go(boss, svc, record, monkeypatch):
+    rid = done(boss, record["id"])["id"]
+    monkeypatch.setattr(svc.writer, "budget", 60)
+
+    def hide():
+        for u in record["utterances"][2:]:
+            assert boss.patch(f"/api/records/{rid}/utterances/{u['id']}", json={"hidden": True}).status_code == 200
+        svc.workers.add(rid, "note")  # from here on nothing can be hidden
+
+    between(svc, monkeypatch, "headings", hide)
+    svc.workers.add(rid, "passages")
+    left = done(boss, rid)["passages"]
+    assert left and all(p["start_ms"] < record["utterances"][2]["start_ms"] for p in left)
+
+
 def test_a_translation_gives_way_too(boss, svc, monkeypatch):
     record = upload(boss, other_language="en")
     rid = record["id"]

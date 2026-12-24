@@ -57,8 +57,10 @@ def _points(raw: dict[str, Any], lines: Sequence[Line]) -> list[Item]:
     return points
 
 
-def find_passages(writer: Writer, lines: Sequence[Line]) -> Iterator[tuple[list[Passage], int]]:
-    """Cut a finished talk where the subject changes, part by part, each with the number of its last line."""
+def find_passages(writer: Writer, lines: Sequence[Line], begin: int = 1) -> Iterator[tuple[list[Passage], int]]:
+    """Cut a finished talk where the subject changes, part by part, each with the number of its last line.
+
+    `begin`: the line to go on from. Those before it still count when a point is checked."""
     passages: dict[str, Any] = {"type": "array", "items": _PASSAGE}
     schema = {
         "type": "object",
@@ -66,7 +68,7 @@ def find_passages(writer: Writer, lines: Sequence[Line]) -> Iterator[tuple[list[
         "required": ["passages"],
         "properties": {"passages": passages},
     }
-    for part in split(lines, min(PART, writer.budget), overlap=0):
+    for part in split([x for x in lines if x.number >= begin], min(PART, writer.budget), overlap=0):
         # Told how many, small models neither stop after the first nor put a heading over every line.
         some = min(6, max(1, round(len(part) / 6)))
         passages |= {"minItems": (some + 1) // 2, "maxItems": some}

@@ -150,7 +150,7 @@ class Workers:
         waiting: dict[str, dict[str, list[dict[str, Any]]]] = {kind: {} for kind in self.KINDS[name]}
         out, hand, turns = [], self._now.get(name), dict(self._turns[name])
         for job in self.store.db.all(
-            "SELECT j.*, r.owner_id FROM jobs j JOIN records r ON r.id = j.record_id ORDER BY j.id"
+            "SELECT j.*, r.owner_id FROM jobs j JOIN records r ON r.id = j.record_id WHERE j.tries >= 0 ORDER BY j.id"
         ):
             if job["id"] == hand:
                 out.append(job)
@@ -200,7 +200,7 @@ class Workers:
             self._now[name] = row["id"]
             turns[row["owner_id"]] = max(turns.values(), default=0) + 1
             db.run("UPDATE jobs SET tries = tries + 1 WHERE id = ?", row["id"])
-            error, done = "", True
+            error, done, rests = "", True, False
             try:
                 if row["tries"] >= 3:
                     raise RuntimeError("처리 중에 서버가 여러 번 멈췄습니다. 관리자에게 알려 주세요.")
@@ -208,14 +208,16 @@ class Workers:
             except Outdated:
                 pass
             except (AudioError, WriterError) as e:
-                error = str(e)
+                error, rests = str(e), row["kind"] == "passages" and isinstance(e, WriterError)
             except Exception as e:
                 # Never the text of a talk: the log is not encrypted.
                 log.error("%s failed for record %s: %s", row["kind"], row["record_id"], type(e).__name__, exc_info=True)
                 error = str(e) if isinstance(e, RuntimeError | FileNotFoundError) else "처리하지 못했습니다."
             if error and db.value("SELECT 1 FROM jobs WHERE id = ?", row["id"]):  # not asked for anew meanwhile
                 self._failed(row, error)
-            if done:
+            if rests and db.value("SELECT done_ms FROM jobs WHERE id = ?", row["id"]):
+                db.run("UPDATE jobs SET tries = -1 WHERE id = ?", row["id"])  # half done: until the next sweep
+            elif done:
                 db.run("DELETE FROM jobs WHERE id = ?", row["id"])
             else:
                 db.run("UPDATE jobs SET tries = 0 WHERE id = ?", row["id"])
@@ -560,12 +562,16 @@ class Workers:
     def passages(self, record: dict[str, Any], job: dict[str, Any]) -> bool:
         store, rid, begin = self.store, record["id"], job["done_ms"]
         lines, ids = transcript_lines(store, rid)
-        if len(lines) < 6:
+        if len(lines) < 6 and not begin:
             return True
         start = {
             r["id"]: r["start_ms"] for r in store.db.all("SELECT id, start_ms FROM utterances WHERE record_id = ?", rid)
         }
-        for found, last in find_passages(self.writer, [x for x in lines if start[ids[x.number]] >= begin]):
+        first = next((x.number for x in lines if start[ids[x.number]] >= begin), None)
+        if first is None:  # the rest was hidden meanwhile
+            store.db.run("DELETE FROM passages WHERE record_id = ? AND start_ms >= ?", rid, begin)
+            return True
+        for found, last in find_passages(self.writer, lines, first):
             end = start[ids[last + 1]] if last < len(lines) else None
             with store.db.write() as con:
                 self._still(con, job)
@@ -667,6 +673,10 @@ class Workers:
                 self._clean(r["id"], "audio_delete", "음성 보관 기간 지남")
                 if r["status"] != READY:  # never written down, and now it cannot be
                     self.store.touch(r["id"], status=FAILED, error="처리하지 못한 채 음성 보관 기간이 지났습니다.")
+        # Headings that got halfway, for a day
+        db.run("DELETE FROM jobs WHERE tries < 0 AND created_at < ?", now() - 86400)
+        db.run("UPDATE jobs SET tries = 0 WHERE tries < 0")
+        self._wake["writing"].set()
         # Translations that failed, because the writer was away for example
         for r in db.all(
             "SELECT id FROM records r WHERE other_language != '' AND status = 'ready' AND updated_at > ?"

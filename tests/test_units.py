@@ -12,6 +12,7 @@ from synopsis.speech.asr import clean
 from synopsis.speech.diarize import FRAME_MS, join_alike, segments, speech_map
 from synopsis.writer.llm import Writer, WriterError
 from synopsis.writer.notes import Line, _relevant, split, tidy
+from synopsis.writer.passages import find_passages
 
 
 @pytest.fixture(autouse=True)
@@ -162,3 +163,18 @@ def test_the_relay_opens_only_to_private_servers():
 
     assert asyncio.run(ask("127.0.0.1:{port}")) == b"hello hi"
     assert asyncio.run(ask("8.8.8.8:{port}")) == b""
+
+
+def test_what_was_said_before_a_heading_goes_on_still_counts():
+    class Doses:
+        budget = 5000
+
+        def ask(self, system, prompt, schema):
+            assert "[2]" in prompt and "[1]" not in prompt
+            return {
+                "passages": [{"first": 2, "title": "약", "points": [{"text": "약 50mg을 먹기로 함", "cites": [2]}]}]
+            }
+
+    lines = [Line(1, "화자 1", "약은 50mg이죠?"), Line(2, "화자 2", "네, 그렇게 드세요.")]
+    [(found, last)] = find_passages(Doses(), lines, 2)
+    assert last == 2 and not found[0].points[0].flags
