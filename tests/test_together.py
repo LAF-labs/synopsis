@@ -5,7 +5,8 @@ import time
 
 from conftest import settle, start, tone, wav
 from synopsis.work import transcript_lines
-from synopsis.writer.notes import split
+from synopsis.writer.notes import Line, split
+from synopsis.writer.passages import find_passages
 
 
 def done(client, rid: str) -> dict:
@@ -327,3 +328,18 @@ def test_writing_along_and_asking_while_recording(boss, monkeypatch):
     # The answer from during the talk points to the words as they were finally written down.
     assert after["questions"][0]["answer"][0]["cites"] and set(after["questions"][0]["answer"][0]["cites"]) <= known
     assert {c for p in after["passages"] for x in p["points"] for c in x["cites"]} <= known
+
+
+def test_what_was_said_before_a_heading_goes_on_still_counts():
+    class Doses:
+        budget = 5000
+
+        def ask(self, system, prompt, schema):
+            assert "[2]" in prompt and "[1]" not in prompt
+            return {
+                "passages": [{"first": 2, "title": "약", "points": [{"text": "약 50mg을 먹기로 함", "cites": [2]}]}]
+            }
+
+    lines = [Line(1, "화자 1", "약은 50mg이죠?"), Line(2, "화자 2", "네, 그렇게 드세요.")]
+    [(found, last)] = find_passages(Doses(), lines, 2)
+    assert last == 2 and not found[0].points[0].flags
