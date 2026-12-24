@@ -38,29 +38,44 @@ def main() -> None:
         with urllib.request.urlopen(request, timeout=30, context=trust) as reply:
             return reply.read()
 
-    def take() -> None:
-        for sending in json.loads(ask(""))["waiting"]:
-            body = ask(f"/{sending['id']}?format={args.format}&layout={args.layout}")
-            if args.format == "txt":
-                body = body.decode().replace("\n", "\r\n").encode(args.encoding, "replace")
-            number = "".join(c if c.isalnum() or c in "-_" else "_" for c in sending["reference"])
-            name = f"{sending['id']}{'_' if number else ''}{number}.{args.format}"
-            half = args.folder / f".{name}.part"  # so that nobody reads half a file
-            half.write_bytes(body)
-            half.replace(args.folder / name)
-            ask(f"/{sending['id']}/taken", "POST")
-            print(time.strftime("%H:%M:%S"), name, flush=True)
+    def take(sending: dict) -> None:
+        body = ask(f"/{sending['id']}?format={args.format}&layout={args.layout}")
+        if args.format == "txt":
+            body = body.decode().replace("\n", "\r\n").encode(args.encoding, "replace")
+        number = "".join(c if c.isalnum() or c in "-_" else "_" for c in sending["reference"])[:60]
+        name = f"{sending['id']}{'_' if number else ''}{number}.{args.format}"
+        half = args.folder / f".{name}.part"  # so that nobody reads half a file
+        half.write_bytes(body)
+        half.replace(args.folder / name)
+        ask(f"/{sending['id']}/taken", "POST")
+        print(time.strftime("%H:%M:%S"), name, flush=True)
+
+    def failed(what: str, e: Exception) -> None:
+        print(time.strftime("%H:%M:%S"), f"{what} 가져오지 못했습니다: {e}", file=sys.stderr, flush=True)
+
+    def look() -> bool:
+        """Everything that waits. One that fails is tried again next time and holds up nothing."""
+        try:
+            waiting = json.loads(ask(""))["waiting"]
+        except (OSError, ValueError) as e:
+            failed("목록을", e)
+            if isinstance(e, urllib.error.HTTPError) and e.code == 401:
+                sys.exit(1)
+            return False
+        well = True
+        for sending in waiting:
+            try:
+                take(sending)
+            except (OSError, ValueError) as e:
+                failed(f"{sending['id']}번을", e)
+                well = False
+        return well
 
     args.folder.mkdir(parents=True, exist_ok=True)
     while True:
-        try:
-            take()
-        except (OSError, ValueError) as e:
-            print(time.strftime("%H:%M:%S"), f"가져오지 못했습니다: {e}", file=sys.stderr, flush=True)
-            if args.once or (isinstance(e, urllib.error.HTTPError) and e.code == 401):
-                sys.exit(1)
+        well = look()
         if args.once:
-            return
+            sys.exit(0 if well else 1)
         time.sleep(60)
 
 

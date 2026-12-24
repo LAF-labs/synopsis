@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -32,6 +33,11 @@ def test_a_layout_is_filled_in():
     assert "약\t'=반 알\t00:30" in lay_out("{표}", SHEET)
     assert lay_out("{ 약 }\r\n{없는 이름}", SHEET) == "=반 알"
     assert lay_out("그대로 {", SHEET) == "그대로 {"
+
+
+def test_a_section_named_like_one_of_ours_is_not_lost():
+    named = replace(SHEET, gist="", sections=[("요약", [("줄이기로 함", "", False)])])
+    assert lay_out("{요약}", named) == "줄이기로 함"
 
 
 def test_what_nobody_checked_is_always_said():
@@ -140,6 +146,7 @@ def test_what_is_not_wanted_any_more_does_not_wait(svc, boss, record, program):
 
 def test_the_script_puts_files_into_a_folder(app, boss, record, program, tmp_path):
     send(boss, record["id"], program, reference="A/17")
+    send(boss, record["id"], program, reference="가" * 100)  # longer than a file name may be
     server = uvicorn.Server(uvicorn.Config(app, port=0, lifespan="off", log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -161,7 +168,8 @@ def test_the_script_puts_files_into_a_folder(app, boss, record, program, tmp_pat
         assert run("--format", "txt", "--layout", "gone").returncode == 1  # still there afterwards
         done = run("--format", "txt", "--encoding", "cp949")
         assert done.returncode == 0, done.stderr
-        (file,) = (tmp_path / "in").iterdir()
+        file, long = sorted((tmp_path / "in").iterdir())
+        assert "가가가" in long.name
         assert file.name.endswith("_A_17.txt") and "1월 12일" in file.read_bytes().decode("cp949")
         assert program.get("/api/out").json() == {"waiting": []}
     finally:

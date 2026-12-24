@@ -49,7 +49,8 @@ def _values(sheet: Sheet, unchecked: str) -> dict[str, list[str]]:
         "표": "\n".join(f"{_cell(title)}\t{_cell(t)}\t{where}" for title, ls in sheet.sections for t, where, _ in ls),
         "원문": "\n".join(f"[{t}] {who}: {words}" for t, who, words in sheet.said),
     }
-    return rows | {name: [text] if text else [] for name, text in own.items()}
+    # A section may have a name that is also one of ours: both are kept
+    return rows | {name: ([text] if text else []) + rows.get(name, []) for name, text in own.items()}
 
 
 def asks(body: str, name: str) -> bool:

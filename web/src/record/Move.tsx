@@ -53,6 +53,7 @@ export function MoveDialog({ record, sheet, onClose }: { record: RecordData; she
   useEffect(() => {
     if (!ways || to) return;
     let old = false;
+    setText(""); // never copy what was laid out for other choices
     const asked = new URLSearchParams({ layout, masked: `${masked}`, checked: `${checked}`, sheet: `${sheet}` });
     api.get<{ text: string }>(`/records/${record.id}/paste?${asked}`).then((r) => old || setText(r.text), fail);
     return () => {
