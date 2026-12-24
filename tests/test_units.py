@@ -1,3 +1,4 @@
+import asyncio
 import itertools
 import socket
 
@@ -6,6 +7,7 @@ import pytest
 from synopsis import config, netguard
 from synopsis.config import Config, local_time
 from synopsis.export import mask
+from synopsis.relay import open_way
 from synopsis.speech.asr import clean
 from synopsis.speech.diarize import FRAME_MS, join_alike, segments, speech_map
 from synopsis.writer.llm import Writer, WriterError
@@ -132,3 +134,31 @@ def test_a_writer_that_cannot_be_found_is_a_writer_problem(monkeypatch):
     )
     with pytest.raises(WriterError):
         Writer(Config(llm_url="http://writer:8080/v1")).ask("", "", {})
+
+
+def test_a_cough_does_not_push_two_people_together():
+    turns = [(0, 60_000, 0), (60_000, 60_200, 2), (60_200, 110_000, 1)]
+    voices = {0: np.array([1.0, 0.0]), 1: np.array([0.25, 0.97]), 2: np.zeros(2)}
+    joined = join_alike(turns, voices, 2)
+    assert {joined[0][2], joined[2][2]} == {0, 1}
+
+
+def test_the_relay_opens_only_to_private_servers():
+    async def ask(server: str) -> bytes:
+        async def answer(reader, writer):
+            writer.write(b"hello " + await reader.readexactly(2))
+            writer.close()
+
+        far = await asyncio.start_server(answer, "127.0.0.1", 0)
+        port = far.sockets[0].getsockname()[1]
+        way = await open_way(0, server.format(port=port), "127.0.0.1")
+        reader, writer = await asyncio.open_connection("127.0.0.1", way.sockets[0].getsockname()[1])
+        writer.write(b"hi")
+        got = await asyncio.wait_for(reader.read(), 5)
+        writer.close()
+        way.close()
+        far.close()
+        return got
+
+    assert asyncio.run(ask("127.0.0.1:{port}")) == b"hello hi"
+    assert asyncio.run(ask("8.8.8.8:{port}")) == b""

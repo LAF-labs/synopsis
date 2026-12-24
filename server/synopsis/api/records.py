@@ -389,6 +389,10 @@ def replace(record_id: str, body: Replace, user: Me, svc: Svc, log: Log) -> dict
     record = _settled(svc.store.access(record_id, user, "edit"))
     count = svc.store.replace_text(record_id, body.old, body.new, user["id"])
     if body.remember and len(body.old) > 1:  # one letter would also change other words
+        back = svc.db.one("SELECT * FROM terms WHERE word = ?", body.old)
+        if back:  # this takes an earlier correction back
+            kept = [w for w in json.loads(back["misheard"]) if w != body.new]
+            svc.db.run("UPDATE terms SET misheard = ? WHERE id = ?", dumps(kept), back["id"])
         known = svc.db.one("SELECT * FROM terms WHERE word = ?", body.new)
         misheard = sorted({*(json.loads(known["misheard"]) if known else []), body.old})
         if known:

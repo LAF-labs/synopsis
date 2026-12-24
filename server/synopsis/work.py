@@ -466,6 +466,13 @@ class Workers:
                 self._clean(r["id"], "audio_delete", "음성 보관 기간 지남")
                 if r["status"] != READY:  # never written down, and now it cannot be
                     self.store.touch(r["id"], status=FAILED, error="처리하지 못한 채 음성 보관 기간이 지났습니다.")
+        # Translations that failed, because the writer was away for example
+        for r in db.all(
+            "SELECT id FROM records r WHERE other_language != '' AND status = 'ready' AND updated_at > ?"
+            " AND EXISTS (SELECT 1 FROM utterances u WHERE u.record_id = r.id AND u.translated = '')",
+            now() - 86400,
+        ):
+            self.add(r["id"], "translation")
         db.run("DELETE FROM sessions WHERE seen_at < ?", now() - self.store.cfg.session_hours * 3600)
 
     def _clean(self, record_id: str, action: str, why: str) -> None:

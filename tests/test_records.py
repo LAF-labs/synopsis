@@ -252,6 +252,17 @@ def test_a_correction_leaves_right_words_alone():
     assert correct(said, {}) == said
 
 
+def test_a_correction_can_be_taken_back(boss, svc, record):
+    def swap(old, new):
+        boss.post(f"/api/records/{record['id']}/replace", json={"old": old, "new": new, "remember": True})
+
+    swap("출시", "출고")
+    swap("출고", "출시")
+    assert svc.store.corrections() == {"출고": "출시"}
+    svc.db.run("UPDATE terms SET misheard = ? WHERE word = '출고'", '["출하"]')
+    assert svc.store.corrections() == {"출고": "출시", "출하": "출시"}
+
+
 def test_roles_are_guessed_from_numbers_again(boss, svc):
     record = upload(boss, "clinic")
     assert record["speakers"][0]["guess"] == "의사"
@@ -263,11 +274,18 @@ def test_roles_are_guessed_from_numbers_again(boss, svc):
 
 
 def test_backup_while_files_come_and_go(boss, svc, record, tmp_path, monkeypatch):
-    gone = svc.cfg.data_dir / "audio" / record["id"] / "live"
-    gone.write_bytes(b"x")
-    monkeypatch.setattr("synopsis.app.build_services", lambda _: gone.unlink() or svc)
+    play = svc.cfg.data_dir / "audio" / record["id"] / "play"
+    gone = play.rename(play.with_name("live"))
+    monkeypatch.setattr("synopsis.app.build_services", lambda _: svc)
     found = Path.rglob
-    monkeypatch.setattr(Path, "rglob", lambda self, what: [*found(self, what), gone])
+
+    def listed(folder, what):  # the job finishes right after the first look
+        paths = list(found(folder, what))
+        if gone.exists():
+            gone.rename(play)
+        return paths
+
+    monkeypatch.setattr(Path, "rglob", listed)
     backup(SimpleNamespace(file=str(tmp_path / "b.tar")))
     with tarfile.open(tmp_path / "b.tar") as archive:
         assert {"synopsis.db", f"audio/{record['id']}/play"} <= set(archive.getnames())

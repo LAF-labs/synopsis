@@ -26,7 +26,7 @@ docker compose run --rm models   # 음성 모델 내려받기 (인터넷 필요)
 docker compose up -d
 ```
 
-정리를 쓰는 모델이 이미 다른 장비에 있으면 `.env`에서 `COMPOSE_PROFILES=relay`와 `MODEL_SERVER`를 고릅니다. 기록을 다루는 컨테이너는 그때도 바깥 네트워크에 직접 닿지 않고, 적어 둔 주소로만 이어집니다.
+정리를 쓰는 모델이 이미 다른 장비에 있으면 `.env`에서 `COMPOSE_PROFILES=relay` 쪽의 세 줄을 씁니다. 기록을 다루는 컨테이너는 그때도 바깥 네트워크에 직접 닿지 않고, 적어 둔 사내 주소로만 이어집니다.
 
 `https://<SYNOPSIS_HOST>`로 접속해 바로 관리자를 만드세요.
 

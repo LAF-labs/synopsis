@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import Protocol
 
@@ -11,7 +12,9 @@ from ..audio import RATE
 from ..config import Config
 from .models import model_path
 
+log = logging.getLogger("synopsis")
 FRAME_MS = 20  # resolution of the speaker map
+BRIEF = 2000  # ms of speech that are too few to know a voice by
 
 Turn = tuple[int, int, int]  # start ms, end ms, speaker
 
@@ -83,10 +86,13 @@ class Nemotron:
         follower.finish()
         turns = follower.turns()
         found = len({t[2] for t in turns})
-        if speakers and found > speakers:
-            return merge_voices(self._cfg, samples, turns, speakers)
-        if speakers and found < speakers:  # it cannot be told how many there are, the other method can
-            return Pyannote(self._cfg).turns(samples, speakers, progress)
+        try:
+            if speakers and found > speakers:
+                return merge_voices(self._cfg, samples, turns, speakers)
+            if speakers and found < speakers:  # it cannot be told how many there are, the other method can
+                return Pyannote(self._cfg).turns(samples, speakers, progress)
+        except FileNotFoundError as e:
+            log.warning("The number of speakers is not applied: %s", e)
         return turns
 
 
@@ -117,18 +123,31 @@ def merge_voices(cfg: Config, samples: np.ndarray, turns: list[Turn], speakers: 
 
 
 def join_alike(turns: list[Turn], voices: dict[int, np.ndarray], speakers: int) -> list[Turn]:
+    """A cough or a single word says little about a voice, so those go to whoever spoke next to them."""
     spoken = {s: sum(b - a for a, b, who in turns if who == s) for s in voices}
     into = {s: s for s in voices}
     left = set(voices)
     while len(left) > max(1, speakers):
-        one, two = max(
-            ((a, b) for a in left for b in left if a < b), key=lambda pair: float(voices[pair[0]] @ voices[pair[1]])
-        )
-        keep, gone = (one, two) if spoken[one] >= spoken[two] else (two, one)
+        gone = min(left, key=lambda s: spoken[s])
+        if spoken[gone] < BRIEF or not voices[gone].any():
+            keep = _beside(turns, into, gone)
+        else:
+            one, two = max(
+                ((a, b) for a in left for b in left if a < b),
+                key=lambda pair: float(voices[pair[0]] @ voices[pair[1]]),
+            )
+            keep, gone = (one, two) if spoken[one] >= spoken[two] else (two, one)
         spoken[keep] += spoken[gone]
         left.remove(gone)
         into = {s: keep if to == gone else to for s, to in into.items()}
     return [(a, b, into[s]) for a, b, s in turns]
+
+
+def _beside(turns: list[Turn], into: dict[int, int], speaker: int) -> int:
+    """Who spoke closest to this speaker's words."""
+    mine = [(a, b) for a, b, s in turns if into[s] == speaker]
+    others = [(a, b, into[s]) for a, b, s in turns if into[s] != speaker]
+    return min(others, key=lambda t: min(max(a - t[1], t[0] - b) for a, b in mine))[2]
 
 
 class Follower:

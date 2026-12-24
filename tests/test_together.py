@@ -53,6 +53,16 @@ def test_a_talk_in_two_languages(boss, svc):
     assert any("How long has it hurt? (번역: 번역" in p for p in svc.writer.prompts)
 
 
+def test_translations_are_tried_again_later(boss, svc):
+    record = upload(boss, other_language="en")
+    svc.writer.down = True
+    boss.post(f"/api/records/{record['id']}/replace", json={"old": "출시", "new": "개원"})
+    assert not all(u["translated"] for u in done(boss, record["id"])["utterances"])
+    svc.writer.down = False
+    svc.workers.sweep()
+    assert all(u["translated"] for u in done(boss, record["id"])["utterances"])
+
+
 def test_several_papers_from_one_talk(boss, record, svc):
     rid = record["id"]
     # What a patient or client takes home comes only from lines that a person has checked.
@@ -112,6 +122,9 @@ def test_sharing_only_the_note(boss, join, record):
         boss.patch(f"/api/records/{rid}/utterances/{u}", json={"hidden": True})
     left = [i["id"] for i in lee.get(f"/api/records/{rid}").json()["items"]]
     assert left and line["id"] not in left
+    boss.patch(f"/api/records/{rid}/items/{line['id']}", json={"text": "우울증 약 복용 중"})
+    assert lee.get("/api/records", params={"q": "우울증"}).json() == []
+    assert len(boss.get("/api/records", params={"q": "우울증"}).json()) == 1
     # Not even the search gives away what was said.
     assert lee.get("/api/records", params={"q": "출시"}).json()[0].get("hit") is None
     assert lee.get("/api/records", params={"q": "결제 기능"}).json() == []

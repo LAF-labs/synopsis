@@ -123,12 +123,22 @@ def backup(args: argparse.Namespace) -> None:
         copy = Path(folder) / "synopsis.db"
         svc.db.backup(copy)
         archive.add(copy, "synopsis.db")
-        for path in sorted((svc.cfg.data_dir / "audio").rglob("*")):
-            # The server goes on working: files come and go. The copied database knows what to do again.
-            with contextlib.suppress(FileNotFoundError):
-                archive.add(path, path.relative_to(svc.cfg.data_dir), recursive=False)
+        # The server goes on working, so files go and others take their place: look until nothing is new.
+        seen: set[Path] = set()
+        while new := set((svc.cfg.data_dir / "audio").rglob("*")) - seen:
+            for path in sorted(new):
+                with contextlib.suppress(FileNotFoundError):
+                    archive.add(path, path.relative_to(svc.cfg.data_dir), recursive=False)
+            seen |= new
     part.rename(target)
     print(f"{target}에 백업했습니다. 열쇠 파일({svc.cfg.key_file})은 들어 있지 않습니다. 다른 곳에 따로 보관하세요.")
+
+
+def relay(args: argparse.Namespace) -> None:
+    """The one way out of the closed network in the container setup, and only to private addresses."""
+    from .relay import run
+
+    run([(int(port), server) for port, _, server in (way.partition("=") for way in args.ways) if server])
 
 
 def main() -> None:
@@ -154,5 +164,8 @@ def main() -> None:
     p = commands.add_parser("backup", help="암호화된 백업 파일을 만듭니다")
     p.add_argument("file")
     p.set_defaults(run=backup)
+    p = commands.add_parser("relay", help="다른 장비의 모델 서버로 이어 줍니다 (컨테이너 설치용)")
+    p.add_argument("ways", nargs="+", metavar="포트=서버:포트")
+    p.set_defaults(run=relay)
     args = parser.parse_args()
     args.run(args)

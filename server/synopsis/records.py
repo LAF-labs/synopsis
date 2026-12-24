@@ -137,11 +137,14 @@ class Store:
             like = "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
             where += (
                 " AND (r.title LIKE ? ESCAPE '\\' OR r.gist LIKE ? ESCAPE '\\'"
-                " OR EXISTS (SELECT 1 FROM items i WHERE i.record_id = r.id AND i.text LIKE ? ESCAPE '\\')"
+                " OR EXISTS (SELECT 1 FROM items i WHERE i.record_id = r.id AND i.text LIKE ? ESCAPE '\\'"
+                # The same lines that `full` leaves out for people who may only read the note
+                f" AND ({WORDS} OR i.cites = '[]' OR EXISTS (SELECT 1 FROM utterances u WHERE u.hidden = 0"
+                " AND u.id IN (SELECT value FROM json_each(i.cites)))))"
                 f" OR ({WORDS} AND EXISTS (SELECT 1 FROM utterances u WHERE u.record_id = r.id"
                 " AND (u.text LIKE ? ESCAPE '\\' OR u.translated LIKE ? ESCAPE '\\'))))"
             )
-            args += [like] * 3 + [user_id] * 2 + [like] * 2
+            args += [like] * 3 + [user_id] * 4 + [like] * 2
         rows = self.db.all(
             "SELECT r.id, r.title, r.gist, r.status, r.step, r.progress, r.recorded_at, r.duration_ms, r.deleted_at,"
             f" r.template, r.owner_id, o.name AS owner_name, {WORDS} AS words,"
@@ -350,7 +353,16 @@ class Store:
         return [r | {"misheard": json.loads(r["misheard"])} for r in rows]
 
     def corrections(self) -> dict[str, str]:
-        return {wrong: t["word"] for t in self.terms() for wrong in t["misheard"]}
+        pairs = {wrong: t["word"] for t in self.terms() for wrong in t["misheard"]}
+        out = {}
+        for wrong, right in pairs.items():
+            passed = {wrong}
+            while right in pairs and right not in passed:
+                passed.add(right)
+                right = pairs[right]
+            if right not in passed:  # words that lead back to each other leave open which one is right
+                out[wrong] = right
+        return out
 
     # ---- files
 
