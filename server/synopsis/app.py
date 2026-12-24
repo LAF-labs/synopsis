@@ -15,6 +15,7 @@ from .api.deps import Services, same_origin
 from .auth import Brake
 from .config import Config, config
 from .db import Database
+from .directory import make_directory
 from .records import NEW, PAUSED, RECORDING, NotFound, Store
 from .speech.asr import Desk
 from .vault import Vault
@@ -41,7 +42,8 @@ def build_services(cfg: Config) -> Services:
     db = Database(cfg.data_dir / "synopsis.db", vault.database_key())
     store = Store(cfg, db, vault)
     desk, writer = Desk(cfg), Writer(cfg)
-    return Services(cfg, db, store, desk, writer, Workers(store, desk, writer), Brake())
+    directory = make_directory(cfg)
+    return Services(cfg, db, store, desk, writer, Workers(store, desk, writer, directory), Brake(), directory)
 
 
 def create_app(services: Services | None = None) -> FastAPI:

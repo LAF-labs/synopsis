@@ -53,7 +53,7 @@ export function App() {
       </main>
     );
   else if (start?.setup) page = <SetupPage onDone={refresh} />;
-  else if (start && !start.user) page = <SignInPage place={start.place} onDone={refresh} />;
+  else if (start && !start.user) page = <SignInPage place={start.place} company={start.company} onDone={refresh} />;
   else if (start?.user?.must_change) page = <ChangePassword forced onDone={refresh} />;
   else if (start?.user && start.settings)
     page = (
@@ -127,9 +127,11 @@ export function Top({ at }: { at: string }) {
           <button type="button" onClick={() => setOpen("look")}>
             글자 크기와 화면색
           </button>
-          <button type="button" onClick={() => setOpen("password")}>
-            비밀번호 바꾸기
-          </button>
+          {!user.company && (
+            <button type="button" onClick={() => setOpen("password")}>
+              비밀번호 바꾸기
+            </button>
+          )}
           <hr />
           <button type="button" onClick={leave}>
             로그아웃

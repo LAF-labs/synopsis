@@ -8,3 +8,4 @@ models
 deploy/llm
 *.key
 .env
+deploy/certs

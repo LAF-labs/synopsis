@@ -80,7 +80,10 @@ function Users() {
                   <strong>{p.name}</strong>
                   {!p.active && " (막음)"}
                 </td>
-                <td>{p.login}</td>
+                <td>
+                  {p.login}
+                  {!!p.company && <span className="quiet small"> 회사 계정</span>}
+                </td>
                 <td>{p.role === "admin" ? "관리자" : "사용자"}</td>
                 <td className="num">{p.records}</td>
                 <td className="num">{p.last_login ? moment(p.last_login) : "아직 없음"}</td>
@@ -175,10 +178,12 @@ function PersonDialog({ person, self, onClose }: { person: Person | null; self: 
             <input type="checkbox" checked={!active} onChange={(e) => setActive(!e.target.checked)} />
             <span>로그인 막기 (기록은 남습니다)</span>
           </label>
-          <label className="tick">
-            <input type="checkbox" checked={!!password} onChange={(e) => setPassword(e.target.checked ? suggest() : "")} />
-            <span>비밀번호를 새로 만들어 주기</span>
-          </label>
+          {!person.company && (
+            <label className="tick">
+              <input type="checkbox" checked={!!password} onChange={(e) => setPassword(e.target.checked ? suggest() : "")} />
+              <span>비밀번호를 새로 만들어 주기</span>
+            </label>
+          )}
         </>
       )}
     </Dialog>
@@ -393,6 +398,7 @@ interface Health {
   second: Probe | null;
   speakers: Probe;
   writer: Probe;
+  directory: Probe | null;
   queue: number;
   disk: { free: number; total: number; audio: number };
   records: number;
@@ -419,6 +425,7 @@ function System() {
           {now.second && probe("숫자 다시 듣기", now.second)}
           {probe("화자 나누기", now.speakers)}
           {probe("정리", now.writer)}
+          {now.directory && probe("회사 계정", now.directory)}
           <tr>
             <th scope="row">기다리는 일</th>
             <td className="num">{now.queue ? `${now.queue}개` : "없음"}</td>

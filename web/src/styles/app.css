@@ -1118,6 +1118,8 @@
 
 /* ---- tables and lists of settings */
 .table {
+  word-break: keep-all; /* a name must not fall apart into letters on a phone */
+  overflow-wrap: break-word;
   width: 100%;
   border-collapse: collapse;
   background: var(--paper);
@@ -1129,6 +1131,9 @@
   text-align: left;
   vertical-align: top;
 }
+.table td:last-child {
+  overflow-wrap: anywhere; /* addresses and details */
+}
 .table th {
   font-size: var(--t-small);
   color: var(--ink-2);
@@ -1139,6 +1144,7 @@
   border-bottom: 1px solid var(--line);
 }
 .scroll {
+  position: relative; /* keeps the hidden labels inside from widening the page */
   overflow-x: auto;
 }
 .sections-edit > li {

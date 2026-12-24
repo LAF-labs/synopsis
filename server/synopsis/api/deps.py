@@ -11,6 +11,7 @@ from starlette.requests import HTTPConnection
 from .. import audit, auth
 from ..config import Config
 from ..db import Database
+from ..directory import Directory
 from ..records import Store
 from ..speech.asr import Desk
 from ..work import Workers
@@ -26,6 +27,7 @@ class Services:
     writer: Writer
     workers: Workers
     brake: auth.Brake
+    directory: Directory | None = None
 
 
 def services(connection: HTTPConnection) -> Services:

@@ -18,6 +18,9 @@ dependencies = [
   "tzdata",
 ]
 
+[project.optional-dependencies]
+ldap = ["bonsai>=1.6"]  # company accounts
+
 [project.scripts]
 synopsis = "synopsis.cli:main"
 

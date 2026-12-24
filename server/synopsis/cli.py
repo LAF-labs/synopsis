@@ -97,6 +97,8 @@ def password(args: argparse.Namespace) -> None:
     user = svc.db.one("SELECT * FROM users WHERE login = ?", args.login)
     if not user:
         sys.exit("없는 아이디입니다.")
+    if user["directory"]:
+        sys.exit("회사 계정입니다. 비밀번호는 회사 계정 서버에서 바꿉니다.")
     new = getpass.getpass("새 비밀번호: ")
     if problem := auth.password_problem(new, args.login):
         sys.exit(problem)
