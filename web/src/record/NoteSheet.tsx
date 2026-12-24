@@ -1,25 +1,71 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useMemo, useState } from "react";
 import { Menu } from "../parts/Menu";
-import { AskBox } from "./Ask";
 import { api } from "../api";
-import { whoDue } from "../format";
+import { clock, whoDue } from "../format";
 import { Icon } from "../parts/Icon";
 import { say } from "../parts/toast";
 import type { Extra, Item, RecordData, Section } from "../types";
 
+type Act = (work: Promise<unknown>, done?: string) => Promise<boolean>;
 interface Props {
   record: RecordData;
   locked: boolean;
   sheet: number;
-  onSheet: (id: number) => void;
-  onNew: () => void;
   lit: Set<number>; // items
   onPick: (cites: number[], item?: number) => void;
-  act: (work: Promise<unknown>, done?: string) => Promise<boolean>;
+  onPlay?: (ms: number) => void;
+  act: Act;
+}
+
+/** The papers made from this talk, and the way to ask about it. */
+export function Papers({ record, locked, sheet, asking, askable, onSheet, onAsk, onNew, act }: {
+  asking: boolean;
+  askable: boolean;
+  onSheet: (id: number) => void;
+  onAsk: () => void;
+  onNew: () => void;
+} & Pick<Props, "record" | "locked" | "sheet" | "act">) {
+  const base = `/records/${record.id}/sheets/${sheet}`;
+  return (
+    <div className="papers">
+      {[{ id: 0, form: record.form }, ...record.sheets].map((s) => (
+        <button key={s.id} type="button" aria-pressed={!asking && s.id === sheet} onClick={() => onSheet(s.id)}>
+          {s.form.name}
+        </button>
+      ))}
+      {!!sheet && !asking && !locked && (
+        <Menu label={<Icon name="more" size={18} />} name="이 문서" className="btn bare small">
+          <button type="button" onClick={() => act(api.post(`${base}/write`))}>
+            다시 쓰기
+          </button>
+          <button
+            type="button"
+            className="danger"
+            onClick={async () => {
+              if (await act(api.delete(base), "문서를 지웠습니다")) onSheet(0);
+            }}
+          >
+            이 문서 지우기
+          </button>
+        </Menu>
+      )}
+      {!locked && (
+        <button type="button" className="new" onClick={onNew}>
+          <Icon name="plus" size={16} /> 문서 만들기
+        </button>
+      )}
+      {askable && (
+        <button type="button" className="asks" aria-pressed={asking} onClick={onAsk}>
+          <Icon name="ask" size={18} /> 이 대화에 묻기
+          {record.questions.length > 0 && <small className="num">{record.questions.length}</small>}
+        </button>
+      )}
+    </div>
+  );
 }
 
 /** What was made of the talk. Every line can be traced, and a person signs off each one. */
-export function NoteSheet({ record, locked, sheet, onSheet, onNew, lit, onPick, act }: Props) {
+export function NoteSheet({ record, locked, sheet, lit, onPick, onPlay, act }: Props) {
   const { id } = record;
   const base = `/records/${id}`;
   const other = record.sheets.find((s) => s.id === sheet);
@@ -31,38 +77,9 @@ export function NoteSheet({ record, locked, sheet, onSheet, onNew, lit, onPick, 
   const writing = other ? record.pending.includes(`sheet ${sheet}`) : record.status === "working";
   const words = record.access !== "note";
   const rewrite = () => act(api.post(`${base}/sheets/${sheet}/write`));
+  const starts = useMemo(() => new Map(record.utterances.map((u) => [u.id, u.start_ms])), [record.utterances]);
   return (
     <>
-      {(record.sheets.length > 0 || !locked) && (
-        <div className="papers">
-          {[{ id: 0, form: record.form }, ...record.sheets].map((s) => (
-            <button key={s.id} type="button" aria-pressed={s.id === sheet} onClick={() => onSheet(s.id)}>
-              {s.form.name}
-            </button>
-          ))}
-          {!locked && (
-            <button type="button" className="new" onClick={onNew}>
-              <Icon name="plus" size={16} /> 문서 만들기
-            </button>
-          )}
-          {other && !locked && (
-            <Menu label={<Icon name="more" size={18} />} name="이 문서" className="btn bare small">
-              <button type="button" onClick={rewrite}>
-                다시 쓰기
-              </button>
-              <button
-                type="button"
-                className="danger"
-                onClick={async () => {
-                  if (await act(api.delete(`${base}/sheets/${sheet}`), "문서를 지웠습니다")) onSheet(0);
-                }}
-              >
-                이 문서 지우기
-              </button>
-            </Menu>
-          )}
-        </div>
-      )}
       {other && !writing && (other.error || !!other.stale) && (
         <div className={other.error ? "notice bad" : "notice"}>
           <p>{other.error ? `문서를 쓰지 못했습니다. ${other.error}` : "원문을 고쳤습니다. 이 문서는 고치기 전에 쓴 것입니다."}</p>
@@ -119,23 +136,14 @@ export function NoteSheet({ record, locked, sheet, onSheet, onNew, lit, onPick, 
         </div>
       )}
       {form.sections.map((s) => (
-        <Part key={`${sheet}-${s.key}`} section={s} {...{ record, locked, sheet, items, writing, lit, onPick, act }} />
+        <Part key={`${sheet}-${s.key}`} section={s} {...{ record, locked, sheet, items, writing, lit, onPick, onPlay, starts, act }} />
       ))}
-      {words && record.status === "ready" && record.utterances.length > 0 && (
-        <AskBox
-          title="이 대화에 묻기"
-          about="원문에 나온 말로만 답하고, 근거를 함께 보여 줍니다."
-          answers={record.questions}
-          onAsk={(question) => act(api.post(`${base}/ask`, { question }))}
-          onPick={onPick}
-          onDelete={locked ? undefined : (q) => act(api.delete(`${base}/questions/${q}`))}
-        />
-      )}
     </>
   );
 }
 
-function Part({ section, record, locked, sheet, items: all, writing, lit, onPick, act }: Omit<Props, "onSheet" | "onNew"> & {
+function Part({ section, record, locked, sheet, items: all, writing, lit, onPick, onPlay, starts, act }: Props & {
+  starts: Map<number, number>;
   section: Section;
   items: Item[];
   writing: boolean;
@@ -172,11 +180,20 @@ function Part({ section, record, locked, sheet, items: all, writing, lit, onPick
       {items.length > 0 && (
         <ul className="plain-list">
           {items.map((i) => (
-            <Row key={i.id} item={i} section={section} recordId={record.id} on={lit.has(i.id)} {...{ locked, onPick, act }} />
+            <Row key={i.id} item={i} section={section} recordId={record.id} on={lit.has(i.id)} {...{ locked, onPick, onPlay, starts, act }} />
           ))}
         </ul>
       )}
-      {!items.length && !adding && <p className="nothing">{writing ? "정리하는 중" : "나온 말이 없습니다"}</p>}
+      {!items.length &&
+        !adding &&
+        (writing ? (
+          <div className="blank" aria-label="정리하는 중">
+            <i style={{ width: "72%" }} />
+            <i style={{ width: "48%" }} />
+          </div>
+        ) : (
+          <p className="nothing">나온 말이 없습니다</p>
+        ))}
       {adding && (
         <div className="item">
           <span />
@@ -196,15 +213,17 @@ function Part({ section, record, locked, sheet, items: all, writing, lit, onPick
   );
 }
 
-function Row({ item, section, recordId, on, locked, onPick, act }: {
+function Row({ item, section, recordId, on, locked, onPick, onPlay, starts, act }: {
+  starts: Map<number, number>;
   item: Item;
   section: Section;
   recordId: string;
   on: boolean;
-} & Pick<Props, "locked" | "onPick" | "act">) {
+} & Pick<Props, "locked" | "onPick" | "onPlay" | "act">) {
   const [editing, setEditing] = useState(false);
   const path = `/records/${recordId}/items/${item.id}`;
   const meta = whoDue(item.extra);
+  const from = item.cites.map((c) => starts.get(c)).find((ms) => ms !== undefined);
   const doubts = item.checked_at ? [] : item.flags;
   return (
     <li className={on ? "item lit" : "item"} id={`i${item.id}`}>
@@ -232,11 +251,17 @@ function Row({ item, section, recordId, on, locked, onPick, act }: {
           <button type="button" className="text" aria-pressed={on} title="근거가 된 말 보기" onClick={() => onPick(item.cites, item.id)}>
             {item.extra.when && <span className="when">{item.extra.when}</span>}
             <span>{item.text}</span>
-            {meta && <small className="meta"> {meta}</small>}
+            {meta && <small className="meta">{meta}</small>}
           </button>
           <div className="side">
+            {onPlay && from !== undefined && (
+              <button type="button" className="hear num" aria-label={`${clock(from)}부터 듣기`} title="근거가 된 말 듣기" onClick={() => onPlay(from)}>
+                <Icon name="play" size={12} />
+                {clock(from)}
+              </button>
+            )}
             {!locked && (
-              <button type="button" className="btn bare small" aria-label="고치기" onClick={() => setEditing(true)}>
+              <button type="button" className="btn bare small pen" aria-label="고치기" onClick={() => setEditing(true)}>
                 <Icon name="pen" size={18} />
               </button>
             )}

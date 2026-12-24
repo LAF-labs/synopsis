@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { useHere } from "../App";
 import { api } from "../api";
-import { useForms } from "../pages/Home";
 import { Dialog } from "../parts/Dialog";
+import { useShelf } from "../parts/Shell";
 import { Told, consent } from "../parts/Told";
 import { fail, say } from "../parts/toast";
 import { hand, take } from "../recorder/handoff";
@@ -174,7 +174,7 @@ export function FolderDialog({ record, act, onClose }: Props) {
 
 /** Other papers from the same talk. Those for the other side are made only from lines that a person has checked. */
 export function PaperDialog({ record, act, onMade, onClose }: Props & { onMade: (sheet: number) => void }) {
-  const forms = useForms();
+  const { forms } = useShelf();
   const [more, setMore] = useState<Form[]>([]);
   const [chosen, setChosen] = useState("");
   useEffect(() => {
@@ -218,7 +218,7 @@ export function PaperDialog({ record, act, onMade, onClose }: Props & { onMade: 
 }
 
 export function RewriteDialog({ record, act, onClose }: Props) {
-  const forms = useForms();
+  const { forms } = useShelf();
   const [form, setForm] = useState(record.form.id);
   const other = form !== record.form.id;
   const send = async () => {

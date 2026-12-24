@@ -67,7 +67,7 @@ export function DesignPage() {
       </section>
       <section className="stack">
         <h2>대화 띠</h2>
-        <div className="sheet stack">
+        <div className="stack">
           <Lanes utterances={TALK} lanes={[0, 1]} length={100_000} lit={new Set(lit ? [3] : [])} />
           <div style={{ width: "24rem" }}>
             <MiniLanes shape={[1, 2, 2, 1, 2, 2, 2, 1, 1, 2, 1, 1]} />
@@ -89,7 +89,7 @@ export function DesignPage() {
       </section>
       <section className="stack">
         <h2>누르는 것</h2>
-        <div className="sheet stack">
+        <div className="stack">
           <div className="row">
             <button type="button" className="btn">
               <Icon name="mic" /> 녹음 시작

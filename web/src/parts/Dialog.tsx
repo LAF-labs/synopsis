@@ -9,10 +9,11 @@ interface Props {
   busy?: boolean;
   danger?: boolean;
   cancel?: string;
+  low?: boolean; // rises from the bottom, near the thumb
 }
 
 /** The browser's own dialog: it keeps the focus inside and closes with Escape. */
-export function Dialog({ title, children, onClose, onSubmit, submit, busy, danger, cancel }: Props) {
+export function Dialog({ title, children, onClose, onSubmit, submit, busy, danger, cancel, low }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
   useEffect(() => {
@@ -27,7 +28,7 @@ export function Dialog({ title, children, onClose, onSubmit, submit, busy, dange
   return (
     <dialog
       ref={ref}
-      className={danger ? "danger" : undefined}
+      className={danger ? "danger" : low ? "low" : undefined}
       aria-labelledby={id}
       onCancel={(e) => {
         e.preventDefault();

@@ -3,13 +3,14 @@
   color-scheme: light;
 
   /* Paper and ink */
-  --desk: #e8eeeb; /* behind the sheets */
+  --desk: #e6edea; /* behind the sheets */
   --paper: #ffffff; /* what was written */
   --paper-said: #f5f9f6; /* what was said */
   --ink: #14201b;
   --ink-2: #45534c;
   --ink-3: #5f6d66;
-  --line: #ccd7d1;
+  --line: #dbe3df;
+  --edge: #84938b; /* around what you can type into or choose */
   --rule: #7fb09d; /* the green margin of manuscript paper */
 
   /* Each of these colours means one thing */
@@ -40,11 +41,11 @@
   --written: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
 
   /* 1rem is 10px, so that the reader's size setting scales everything */
-  --t-small: 1.4rem;
-  --t-body: 1.7rem;
-  --t-lead: 1.9rem;
-  --t-head: 2.2rem;
-  --t-title: 3rem;
+  --t-small: 1.35rem;
+  --t-body: 1.6rem;
+  --t-lead: 1.8rem;
+  --t-head: 2rem;
+  --t-title: 2.6rem;
   --t-clock: 7.2rem;
 
   /* 4px steps */
@@ -57,10 +58,19 @@
   --g7: 4.8rem;
   --g8: 7.2rem;
 
-  --hit: 4.8rem; /* height of what you press on purpose */
-  --hit-small: 3.6rem;
+  --hit: 4.4rem; /* height of what you press on purpose */
+  --hit-small: 3.4rem;
   --round: 0.6rem; /* controls only. Paper has square corners. */
   --quick: 140ms ease-out;
+  --raised: 0 1.2rem 4rem rgb(8 30 22 / 0.2);
+}
+
+/* Fingers need more room than a mouse */
+@media (pointer: coarse) {
+  :root {
+    --hit: 4.8rem;
+    --hit-small: 4rem;
+  }
 }
 
 :root[data-theme="dark"] {
@@ -71,7 +81,8 @@
   --ink: #e9f0ec;
   --ink-2: #b9c6bf;
   --ink-3: #96a49d;
-  --line: #33413a;
+  --line: #2a3631;
+  --edge: #6d7d75;
   --rule: #3f7563;
   --act: #7fd3b9;
   --act-deep: #a5e4d0;

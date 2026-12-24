@@ -37,7 +37,7 @@ export function WordsPage() {
           <p className="quiet">사람 이름, 약 이름, 사건 이름처럼 자주 나오는 말을 알려 주면 더 정확하게 받아씁니다. 모두가 함께 씁니다.</p>
         </div>
       </div>
-      <div className="sheet stack">
+      <div className="stack">
         <form className="three" onSubmit={add}>
           <label className="field">
             <span className="label">바른 말</span>

@@ -3,18 +3,23 @@ import { api } from "../api";
 import { clock, speakerName } from "../format";
 import { Dialog } from "../parts/Dialog";
 import { Icon } from "../parts/Icon";
-import { PassageHead, type Reading, ReadingChoice } from "../parts/Passage";
+import { PassageHead, type Reading, ReadingChoice, byPassage } from "../parts/Passage";
+import { useAlone } from "../parts/Shell";
+import { Wave, type WaveHandle } from "../parts/Wave";
 import { fail, say } from "../parts/toast";
 import { take } from "../recorder/handoff";
 import { Line } from "../recorder/line";
 import { type Source, listen } from "../recorder/microphone";
 import { Room } from "../recorder/room";
 import { go } from "../router";
-import { AskBox } from "../record/Ask";
+import { AskBox, ideas } from "../record/Ask";
 import type { Answer, Note, Passage, RecordData, Utterance } from "../types";
 
 /** While people talk. Calm on purpose: the talk matters, not the screen. */
 export function RecordingPage({ record, onDone }: { record: RecordData; onDone: () => void }) {
+  useAlone();
+  const [title, setTitle] = useState(record.title);
+  const wave = useRef<WaveHandle>(null);
   const [state, setState] = useState<"off" | "on" | "paused" | "ending">("off");
   const [connection, setConnection] = useState<"connecting" | "open" | "lost">("connecting");
   const [ms, setMs] = useState(record.duration_ms);
@@ -63,6 +68,7 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
           setNoisy(room.hear(samples)); // before the samples are handed over
           l.push(samples);
           setMs(l.ms);
+          wave.current?.add(samples);
           if (peak > 0.02) quietSince.current = Date.now();
           setSilent(Date.now() - quietSince.current > 20_000);
         };
@@ -129,6 +135,7 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
   };
   const note = (kind: Note["kind"], text: string) => {
     const at_ms = Math.round(line.current?.ms ?? ms);
+    if (state === "on") wave.current?.mark();
     api.post<{ id: number }>(`/records/${record.id}/notes`, { kind, at_ms, text }).then(({ id }) => {
       setNotes((old) => [...old, { id, kind, at_ms, text, by: "" }]);
     }, fail);
@@ -156,6 +163,13 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
       fail(e);
       setState("off");
     }
+  };
+
+  const named = useRef(record.title);
+  const rename = () => {
+    const clean = title.trim();
+    if (!clean) return setTitle(named.current);
+    if (clean !== named.current) api.patch(`/records/${record.id}`, { title: clean }).then(() => (named.current = clean), fail);
   };
 
   const mark = useRef(note);
@@ -192,25 +206,200 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
     }
   };
   const [lit, setLit] = useState<Set<number>>(new Set());
+  const reach = (element: string) => {
+    follow.current = false;
+    requestAnimationFrame(() => document.getElementById(element)?.scrollIntoView({ block: "center", behavior: "smooth" }));
+  };
   const pick = (cites: number[]) => {
     setReading("all");
     setLit(new Set(cites));
-    follow.current = false;
-    requestAnimationFrame(() => document.getElementById(`u${cites[0]}`)?.scrollIntoView({ block: "center", behavior: "smooth" }));
+    reach(`u${cites[0]}`);
   };
+  const [side, setSide] = useState<"memo" | "points" | "ask">("memo"); // on a phone there is room for one
 
   return (
     <main className="booth">
-      <div className="deck">
-        <div className="row" role="status">
-          {state === "on" && <i className="live-dot" />}
-          <strong style={state === "on" ? { color: "var(--seal)" } : undefined}>{status}</strong>
+      <header className="top">
+        <input
+          className="named"
+          aria-label="제목"
+          maxLength={120}
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          onBlur={rename}
+          onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && e.currentTarget.blur()}
+        />
+        {going && (
+          <div className="row">
+            <button type="button" className="btn bare" onClick={() => setCover("curtain")}>
+              <Icon name="hide" /> 화면 가리기
+            </button>
+            <button type="button" className="btn bare" onClick={() => setCover("stage")}>
+              <Icon name="big" /> 크게 보기
+            </button>
+          </div>
+        )}
+      </header>
+      <div className="notices">
+        {lost && (
+          <p className="notice bad">
+            {state === "ending"
+              ? "서버와 연결이 끊겨 아직 옮기지 못한 소리가 있습니다. 다시 연결되면 옮기고 끝냅니다. 이 창을 닫지 마세요."
+              : "서버와 연결이 끊겼습니다. 녹음은 이 기기에서 계속되고, 다시 연결되면 빠짐없이 옮깁니다. 이 창을 닫지 마세요."}
+          </p>
+        )}
+        {silent && state === "on" && (
+          <p className="notice">
+            한동안 소리가 거의 들리지 않습니다. 마이크가 꺼져 있거나 너무 먼지 확인해 주세요.
+          </p>
+        )}
+        {noisy && !silent && state === "on" && (
+          <p className="notice">
+            말소리가 주변 소리에 묻혀 잘못 받아쓸 수 있습니다. 마이크를 말하는 사람 가까이 옮겨 주세요.
+          </p>
+        )}
+        {!captions && going && (
+          <p className="notice">
+            실시간 받아쓰기는 쉬고 있습니다. 녹음은 되고 있으며, 끝낸 뒤에 받아씁니다.
+          </p>
+        )}
+      </div>
+
+      <div
+        className="talk"
+        ref={talk}
+        role="log"
+        aria-label="받아쓴 말"
+        tabIndex={0}
+        onScroll={(e) => {
+          const b = e.currentTarget;
+          follow.current = b.scrollHeight - b.scrollTop - b.clientHeight < 80;
+        }}
+      >
+        {passages.length > 0 && <ReadingChoice reading={reading} set={setReading} />}
+        <div className={said.some((u) => u.speaker !== null) ? "script-lines" : "script-lines nameless"}>
+          {byPassage(rows).map((part) => (
+            <section key={part[0] && "p" in part[0] ? part[0].p.id : 0}>
+              {part.map((r) =>
+                "p" in r ? (
+                  <PassageHead key={`p${r.p.id}`} passage={r.p} onPick={pick} />
+                ) : "u" in r ? (
+                  <div key={`u${r.u.id}`} id={`u${r.u.id}`} className={lit.has(r.u.id) ? "line lit" : "line"}>
+                    <span className="at">
+                      <span>{clock(r.u.start_ms)}</span>
+                    </span>
+                    <span className="who" style={{ color: `var(--s${(r.u.speaker ?? 0) % 8})` }}>
+                      <span>{r.u.speaker === null ? "" : speakerName(record.speakers, r.u.speaker)}</span>
+                    </span>
+                    <div className="said words">
+                      <p>
+                        <span>{r.u.text}</span>
+                      </p>
+                      {r.u.translated && <p className="translated">{r.u.translated}</p>}
+                    </div>
+                  </div>
+                ) : (
+                  <MarginNote key={`n${r.n.id}`} note={r.n} />
+                ),
+              )}
+            </section>
+          ))}
+          {!rows.length && (
+            <p className="quiet first">
+              {going ? "말하면 여기에 받아씁니다. 다듬은 원문과 정리는 녹음을 끝낸 뒤에 나옵니다." : "아직 받아쓴 말이 없습니다."}
+            </p>
+          )}
+          {going && (voice.on || voice.waiting > 0) && (
+            <p className="hearing">
+              <i />
+              <i />
+              <i />
+              <span className="sr">받아쓰는 중</span>
+            </p>
+          )}
         </div>
-        <span className="clock" role="timer" aria-label="녹음 시간">
-          {clock(ms)}
-        </span>
-        <span className="quiet">{record.title}</span>
-        <div className="row controls">
+      </div>
+
+      <aside data-side={side}>
+        <div className="sides">
+          {(
+            [
+              ["memo", "메모"],
+              ["points", "요점"],
+              ["ask", "묻기"],
+            ] as const
+          ).map(([key, name]) => (
+            <button key={key} type="button" aria-pressed={side === key} onClick={() => setSide(key)}>
+              {name}
+            </button>
+          ))}
+        </div>
+        <form className="field side-memo" onSubmit={addMemo}>
+          <label htmlFor="memo">메모</label>
+          <textarea
+            id="memo"
+            className="input"
+            maxLength={2000}
+            placeholder="떠오른 것을 적고 Enter"
+            value={memo}
+            onChange={(e) => setMemo(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) addMemo(e);
+            }}
+          />
+          <div className="row">
+            <p className="hint">지금 시각에 끼워 넣습니다.</p>
+            <button className="btn plain small" disabled={!memo.trim()}>
+              메모 넣기
+            </button>
+          </div>
+        </form>
+        <section className="side-points" aria-labelledby="points">
+          <h2 id="points">지금까지 나온 이야기</h2>
+          {passages.length ? (
+            <ol>
+              {passages.map((p) => (
+                <li key={p.id}>
+                  <button type="button" onClick={() => reach(`p${p.id}`)}>
+                    <span className="num quiet">{clock(p.start_ms)}</span>
+                    <strong>{p.title}</strong>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p className="quiet small">이야기가 쌓이면 대목마다 제목과 요점을 붙입니다.</p>
+          )}
+        </section>
+        <div className="side-ask">
+          {said.length > 2 ? (
+            <AskBox title="지금까지 나온 말에 묻기" ideas={ideas(record.form.id)} answers={answers} onAsk={ask} onPick={pick} />
+          ) : (
+            <section className="ask">
+              <h2>지금까지 나온 말에 묻기</h2>
+              <p className="quiet small">몇 마디 오가면 녹음하면서도 물어볼 수 있습니다.</p>
+            </section>
+          )}
+        </div>
+      </aside>
+
+      <footer className="deck" data-state={state}>
+        <div className="count">
+          <p role="status">
+            {state === "on" && <i className="live-dot" />}
+            <strong>{status}</strong>
+          </p>
+          <span className="clock" role="timer" aria-label="녹음 시간">
+            {clock(ms)}
+          </span>
+        </div>
+        <Wave ref={wave} on={state === "on"} />
+        <div className="controls">
+          {going && (
+            <button type="button" className="btn plain" aria-label="방금 한 말 중요 표시" onClick={() => note("flag", "")}>
+              <Icon name="flag" /> 중요 표시 <kbd>M</kbd>
+            </button>
+          )}
           {state === "on" && (
             <button type="button" className="btn plain" onClick={pause}>
               <Icon name="pause" /> 잠시 멈춤
@@ -223,126 +412,19 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
           )}
           {state === "off" && (
             <>
-              <button type="button" className="btn" onClick={() => begin()}>
-                <Icon name="mic" /> 이어서 녹음
-              </button>
               <button type="button" className="btn plain" onClick={() => go("/")}>
                 나중에
               </button>
+              <button type="button" className="btn" onClick={() => begin()}>
+                <Icon name="mic" /> 이어서 녹음
+              </button>
             </>
-          )}
-          {going && (
-            <button type="button" className="btn plain" onClick={() => setCover("curtain")}>
-              <Icon name="hide" /> 화면 가리기
-            </button>
-          )}
-          {going && (
-            <button type="button" className="btn plain" onClick={() => setCover("stage")}>
-              <Icon name="big" /> 크게 보기
-            </button>
           )}
           <button type="button" className="btn stop" disabled={state === "ending"} onClick={() => setEnding(true)}>
             녹음 끝내기
           </button>
         </div>
-        {lost && (
-          <p className="notice bad" style={{ width: "100%" }}>
-            {state === "ending"
-              ? "서버와 연결이 끊겨 아직 옮기지 못한 소리가 있습니다. 다시 연결되면 옮기고 끝냅니다. 이 창을 닫지 마세요."
-              : "서버와 연결이 끊겼습니다. 녹음은 이 기기에서 계속되고, 다시 연결되면 빠짐없이 옮깁니다. 이 창을 닫지 마세요."}
-          </p>
-        )}
-        {silent && state === "on" && (
-          <p className="notice" style={{ width: "100%" }}>
-            한동안 소리가 거의 들리지 않습니다. 마이크가 꺼져 있거나 너무 먼지 확인해 주세요.
-          </p>
-        )}
-        {noisy && !silent && state === "on" && (
-          <p className="notice" style={{ width: "100%" }}>
-            말소리가 주변 소리에 묻혀 잘못 받아쓸 수 있습니다. 마이크를 말하는 사람 가까이 옮겨 주세요.
-          </p>
-        )}
-        {!captions && going && (
-          <p className="notice" style={{ width: "100%" }}>
-            실시간 받아쓰기는 쉬고 있습니다. 녹음은 되고 있으며, 끝낸 뒤에 받아씁니다.
-          </p>
-        )}
-      </div>
-
-      <div
-        className="sheet talk"
-        ref={talk}
-        role="log"
-        aria-label="받아쓴 말"
-        tabIndex={0}
-        onScroll={(e) => {
-          const b = e.currentTarget;
-          follow.current = b.scrollHeight - b.scrollTop - b.clientHeight < 80;
-        }}
-      >
-        {passages.length > 0 && <ReadingChoice reading={reading} set={setReading} />}
-        <div style={{ paddingBlock: "1.6rem" }}>
-          {rows.map((r) =>
-            "p" in r ? (
-              <PassageHead key={`p${r.p.id}`} passage={r.p} onPick={pick} />
-            ) : "u" in r ? (
-              <div key={`u${r.u.id}`} id={`u${r.u.id}`} className={lit.has(r.u.id) ? "line lit" : "line"}>
-                <span className="at">
-                  <span>{clock(r.u.start_ms)}</span>
-                </span>
-                <span className="who" style={{ color: `var(--s${(r.u.speaker ?? 0) % 8})` }}>
-                  <span>{r.u.speaker === null ? "" : speakerName(record.speakers, r.u.speaker)}</span>
-                </span>
-                <div className="said words">
-                  <p>
-                    <span>{r.u.text}</span>
-                  </p>
-                  {r.u.translated && <p className="translated">{r.u.translated}</p>}
-                </div>
-              </div>
-            ) : (
-              <MarginNote key={`n${r.n.id}`} note={r.n} />
-            ),
-          )}
-          {!rows.length && (
-            <p className="quiet" style={{ padding: "1.6rem 2.4rem" }}>
-              {going ? "말하면 여기에 받아씁니다. 다듬은 원문과 정리는 녹음을 끝낸 뒤에 나옵니다." : "아직 받아쓴 말이 없습니다."}
-            </p>
-          )}
-          {going && voice.waiting > 0 && (
-            <p className="quiet small" style={{ padding: "0.8rem 2.4rem" }}>
-              받아쓰는 중
-            </p>
-          )}
-        </div>
-      </div>
-
-      <aside>
-        <button type="button" className="btn plain" disabled={!going} onClick={() => note("flag", "")}>
-          <Icon name="flag" /> 방금 한 말 중요 표시
-          <kbd className="quiet small">M</kbd>
-        </button>
-        <form className="field" onSubmit={addMemo}>
-          <label htmlFor="memo">메모</label>
-          <textarea
-            id="memo"
-            className="input"
-            maxLength={2000}
-            value={memo}
-            onChange={(e) => setMemo(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) addMemo(e);
-            }}
-          />
-          <div className="row" style={{ justifyContent: "space-between" }}>
-            <p className="hint">Enter를 누르면 지금 시각에 끼워 넣습니다.</p>
-            <button className="btn plain small" disabled={!memo.trim()}>
-              메모 넣기
-            </button>
-          </div>
-        </form>
-        {said.length > 2 && <AskBox title="지금까지 나온 말에 묻기" answers={answers} onAsk={ask} onPick={pick} />}
-      </aside>
+      </footer>
 
       {cover === "stage" && (
         <Stage said={said} status={status} two={!!record.other_language} onClose={() => setCover("")} />

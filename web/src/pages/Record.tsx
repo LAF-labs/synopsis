@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Top, useHere } from "../App";
+import { useHere } from "../App";
 import { ApiError, api } from "../api";
 import { clock, length, moment, speakerColor, speakerName } from "../format";
 import { Dialog } from "../parts/Dialog";
 import { Icon } from "../parts/Icon";
 import { Menu } from "../parts/Menu";
+import { useShelf } from "../parts/Shell";
 import { fail, say } from "../parts/toast";
 import type { Reading } from "../parts/Passage";
-import { NoteSheet } from "../record/NoteSheet";
+import { AskBox, ideas } from "../record/Ask";
+import { NoteSheet, Papers } from "../record/NoteSheet";
 import { Player } from "../record/Player";
 import { TalkSheet } from "../record/TalkSheet";
 import { AgainDialog, ContinueDialog, ExportDialog, FolderDialog, PaperDialog, ReplaceDialog, RewriteDialog, ShareDialog } from "../record/dialogs";
-import { Link, go } from "../router";
+import { Link, MOVED, go } from "../router";
 import type { RecordData, Utterance } from "../types";
+import { useWide } from "../parts/useWide";
 import { RecordingPage } from "./Recording";
 
 export function RecordPage({ id }: { id: string }) {
@@ -37,7 +40,6 @@ export function RecordPage({ id }: { id: string }) {
     return <RecordingPage record={record} onDone={load} />;
   return (
     <>
-      <Top at="record" />
       {problem && !record ? (
         <main className="wrap slim">
           <div className="empty">
@@ -48,13 +50,26 @@ export function RecordPage({ id }: { id: string }) {
           </div>
         </main>
       ) : !record ? (
-        <main className="wrap" aria-busy="true" />
+        <Opening />
       ) : record.status === "ready" || record.utterances.length || record.items.length ? (
         <Opened record={record} load={load} />
       ) : (
         <Working record={record} load={load} />
       )}
     </>
+  );
+}
+
+/** The page in outline while it is fetched, so that nothing jumps when it arrives. */
+function Opening() {
+  return (
+    <main className="record" aria-busy="true">
+      <div className="blank" aria-hidden="true">
+        {[30, 100, 62, 48, 55, 40, 58].map((w, i) => (
+          <i key={i} style={{ width: `${w}%`, height: i === 1 ? "9rem" : undefined }} />
+        ))}
+      </div>
+    </main>
   );
 }
 
@@ -73,6 +88,23 @@ interface Progress {
   progress: number;
   ahead: number;
   pending: string[];
+}
+
+/** How far the work on a talk that is already on the screen has come. */
+function Along({ record, now }: { record: RecordData; now: Progress | null }) {
+  const { step, progress, ahead } = now ?? { ...record, ahead: 0 };
+  if (record.status !== "working") return null;
+  const name = STEPS.find(([key]) => key === step)?.[1];
+  return (
+    <div className="along" role="status">
+      <div className="run" aria-hidden="true" />
+      <p>
+        <strong>{name ?? (ahead > 0 ? `앞에 ${ahead}개가 있습니다` : "곧 이어서 합니다")}</strong>
+        {name && progress > 0 && <span className="num"> {Math.round(progress * 100)}%</span>}
+        <span className="quiet"> 이 창을 닫아도 계속됩니다.</span>
+      </p>
+    </div>
+  );
 }
 
 function useProgress(record: RecordData, load: () => void): Progress | null {
@@ -179,8 +211,10 @@ type Window = "" | "export" | "share" | "folder" | "paper" | "rewrite" | "again"
 
 function Opened({ record, load }: { record: RecordData; load: () => Promise<void> }) {
   const { user } = useHere();
+  const { reload } = useShelf();
+  const wide = useWide(1001);
   const [open, setOpen] = useState<Window>("");
-  const [tab, setTab] = useState<"note" | "talk">("note");
+  const [tab, setTab] = useState<"note" | "talk" | "ask">("note");
   const [lit, setLit] = useState<Set<number>>(new Set()); // utterances
   const [litItems, setLitItems] = useState<Set<number>>(new Set());
   const [sheet, setSheet] = useState(0);
@@ -266,13 +300,57 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
     if (items[0]) show(`i${items[0].id}`);
   };
   useEffect(() => {
-    const wanted = Number(location.hash.match(/^#u(\d+)$/)?.[1]);
-    if (!wanted) return;
-    setTab("talk");
-    setLit(new Set([wanted]));
-    show(`u${wanted}`);
+    const look = () => {
+      const wanted = Number(location.hash.match(/^#u(\d+)$/)?.[1]);
+      if (!wanted) return;
+      setTab("talk");
+      setReading("all");
+      setLit(new Set([wanted]));
+      show(`u${wanted}`);
+    };
+    look();
+    window.addEventListener(MOVED, look); // another hit in the same talk
+    return () => window.removeEventListener(MOVED, look);
   }, []);
 
+  const lines = record.items.filter((i) => i.sheet === sheet);
+  const order = record.sheets.find((s) => s.id === sheet)?.form ?? record.form;
+  const inOrder = order.sections.flatMap((s) => lines.filter((i) => i.section === s.key));
+  const keys = useRef((_: KeyboardEvent) => {});
+  keys.current = (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]")) return;
+    if ((e.target as HTMLElement).closest("input:not([type=checkbox]), textarea, select")) return;
+    const key = e.key.toLowerCase();
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      if (!words || (e.target as HTMLElement).closest("[role=tablist]")) return;
+      const by = e.key === "ArrowLeft" ? -5000 : 5000;
+      seek(Math.min(record.duration_ms, Math.max(0, position.current + by)));
+    } else if (key === "j" || key === "k") {
+      const at = inOrder.findIndex((i) => litItems.has(i.id));
+      const next = inOrder[at < 0 ? 0 : at + (key === "j" ? 1 : -1)];
+      if (!next) return;
+      setTab("note");
+      if (next.cites.length && words) pick(next.cites, next.id);
+      else {
+        setLit(new Set());
+        setLitItems(new Set([next.id]));
+      }
+      show(`i${next.id}`);
+    } else if (key === "x") {
+      const line = lines.find((i) => litItems.has(i.id));
+      if (!line || locked) return;
+      void act(api.patch(`${base}/items/${line.id}`, { checked: !line.checked_at }));
+    } else return;
+    e.preventDefault();
+  };
+  useEffect(() => {
+    const press = (e: KeyboardEvent) => keys.current(e);
+    window.addEventListener("keydown", press);
+    return () => window.removeEventListener("keydown", press);
+  }, []);
+
+  const askable = words && record.status === "ready" && record.utterances.length > 0;
+  const asking = tab === "ask" && askable;
   const cited = record.utterances.filter((u) => lit.has(u.id));
   const menu = (name: string, to: Window) => (
     <button type="button" onClick={() => setOpen(to)}>
@@ -283,6 +361,9 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
   return (
     <main className="record">
       <div className="head">
+        <Link href="/" className="btn bare small back" aria-label="기록 목록으로">
+          <Icon name="back" />
+        </Link>
         <div className="titlebox">
           <Title key={record.title} title={record.title} locked={locked} onSave={(title) => act(api.patch(base, { title }))} />
           <p className="quiet small">
@@ -297,15 +378,16 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
           </p>
         </div>
         <div className="row actions">
-          <button type="button" className="btn small" disabled={record.status === "working"} onClick={() => setOpen("export")}>
-            내보내기
-          </button>
           {own && (
-            <button type="button" className="btn plain small" onClick={() => setOpen("share")}>
+            <button type="button" className="btn plain small roomy" onClick={() => setOpen("share")}>
               공유
             </button>
           )}
+          <button type="button" className="btn small" disabled={record.status === "working"} onClick={() => setOpen("export")}>
+            내보내기
+          </button>
           <Menu label={<Icon name="more" />} name="더 보기">
+            {own && !wide && menu("공유", "share")}
             {own && record.status === "ready" && record.audio === "kept" && menu("이어서 녹음하기", "continue")}
             {own && menu("폴더에 넣기", "folder")}
             {!locked && menu("낱말 한꺼번에 바꾸기", "replace")}
@@ -338,6 +420,7 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
         </div>
       </div>
       <div className="notices">
+        <Along record={record} now={now} />
         {(record.status === "recording" || record.status === "paused") && (
           <div className="notice">
             <p>{record.owner_name}님이 이어서 녹음하고 있습니다. 끝나면 여기에 더해집니다.</p>
@@ -383,44 +466,79 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
         )}
       </div>
       {words && (
-      <Player
-        record={record}
-        lit={lit}
-        audio={audio}
-        position={position}
-        onSeek={(ms) => {
-          seek(ms);
-          show(`u${under(record.utterances, ms)}`);
-        }}
-      />
+        <Player
+          record={record}
+          lit={lit}
+          audio={audio}
+          position={position}
+          onSeek={(ms) => {
+            seek(ms);
+            show(`u${under(record.utterances, ms)}`);
+          }}
+        />
       )}
-      {words && (
-      <div className="tabs" role="tablist">
-        {(["note", "talk"] as const).map((t) => (
-          <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}>
-            {t === "note" ? "정리" : "원문"}
-          </button>
-        ))}
-      </div>
+      {words && !wide && (
+        <div className="tabs" role="tablist">
+          {(
+            [
+              ["note", "정리"],
+              ["talk", "원문"],
+              ["ask", "묻기"],
+            ] as const
+          ).map(([t, name]) => (
+            <button key={t} type="button" role="tab" aria-selected={tab === t} disabled={t === "ask" && !askable} onClick={() => (setTab(t), setSlip(false))}>
+              {name}
+            </button>
+          ))}
+        </div>
       )}
       <div className={words ? "spread" : "spread alone"}>
-        <section className="note" aria-label="정리" data-off={tab !== "note" || undefined}>
-          <NoteSheet {...{ record, locked, sheet, act }} onSheet={setSheet} onNew={() => setOpen("paper")} lit={litItems} onPick={pick} />
+        <section className="note" aria-label={asking ? "묻기" : "정리"} data-off={tab === "talk" || undefined}>
+          <Papers
+            {...{ record, locked, sheet, act }}
+            asking={asking}
+            askable={askable}
+            onSheet={(id) => {
+              setSheet(id);
+              setTab("note");
+            }}
+            onAsk={() => setTab(asking ? "note" : "ask")}
+            onNew={() => setOpen("paper")}
+          />
+          {asking ? (
+            <AskBox
+              title="이 대화에 묻기"
+              about="원문에 나온 말로만 답합니다. 답을 누르면 근거가 된 말을 보여 줍니다."
+              ideas={ideas(record.form.id)}
+              answers={record.questions}
+              onAsk={(question) => act(api.post(`${base}/ask`, { question }))}
+              onPick={pick}
+              onDelete={locked ? undefined : (q) => act(api.delete(`${base}/questions/${q}`))}
+            />
+          ) : (
+            <NoteSheet {...{ record, locked, sheet, act }} lit={litItems} onPick={pick} onPlay={words && record.audio === "kept" ? (ms) => seek(ms, true) : undefined} />
+          )}
           {now?.step === "note_queued" && now.ahead > 0 && <p className="quiet small">앞에 {now.ahead}개가 있습니다.</p>}
         </section>
         {words && (
-        <section className="talk" aria-label="원문" onWheel={() => (scrolled.current = Date.now())} onTouchMove={() => (scrolled.current = Date.now())} data-off={tab !== "talk" || undefined}>
-          <TalkSheet
-            {...{ record, locked, lit, playing, reading, act }}
-            onReading={setReading}
-            onPick={pick}
-            onPlay={(ms) => seek(ms, true)}
-            onCited={showCiting}
-          />
-        </section>
+          <section
+            className="talk"
+            aria-label="원문"
+            onWheel={() => (scrolled.current = Date.now())}
+            onTouchMove={() => (scrolled.current = Date.now())}
+            data-off={tab !== "talk" || undefined}
+          >
+            <TalkSheet
+              {...{ record, locked, lit, playing, reading, act }}
+              onReading={setReading}
+              onPick={pick}
+              onPlay={(ms) => seek(ms, true)}
+              onCited={showCiting}
+            />
+          </section>
         )}
       </div>
-      {slip && tab === "note" && cited.length > 0 && (
+      {slip && !wide && tab !== "talk" && cited.length > 0 && (
         <aside className="slip" aria-label="근거가 된 말">
           {cited.map((u) => (
             <p key={u.id} className="said">
@@ -450,7 +568,15 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
         </aside>
       )}
       {open === "export" && <ExportDialog record={record} sheet={sheet} onClose={close} />}
-      {open === "folder" && <FolderDialog {...{ record, act }} onClose={close} />}
+      {open === "folder" && (
+        <FolderDialog
+          {...{ record, act }}
+          onClose={() => {
+            close();
+            reload();
+          }}
+        />
+      )}
       {open === "paper" && <PaperDialog {...{ record, act }} onMade={setSheet} onClose={close} />}
       {open === "share" && <ShareDialog record={record} onClose={close} />}
       {open === "rewrite" && <RewriteDialog {...{ record, act }} onClose={close} />}

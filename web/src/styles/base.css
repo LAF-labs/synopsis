@@ -5,7 +5,7 @@
 }
 body {
   margin: 0;
-  background: var(--desk);
+  background: var(--paper);
   color: var(--ink);
   font-family: var(--written);
   font-size: var(--t-body);
@@ -99,8 +99,30 @@ a {
 }
 @media (max-width: 720px) {
   :root {
-    --t-title: 2.5rem;
+    --t-title: 2.4rem;
     --g7: 3.2rem;
     --g8: 4.8rem;
   }
+}
+kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 2.2rem;
+  padding: 0 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  color: var(--ink-3);
+  font: inherit;
+  font-size: 1.2rem;
+  line-height: 1.7;
+}
+@media (pointer: coarse) {
+  kbd,
+  .only-keys {
+    display: none !important;
+  }
+}
+mark {
+  background: var(--mark);
+  color: var(--on-mark);
 }

@@ -224,7 +224,7 @@ function Keep() {
     </div>
   );
   return (
-    <div className="sheet stack" style={{ maxWidth: "68rem" }}>
+    <div className="stack" style={{ maxWidth: "68rem" }}>
       <form
         className="field"
         onSubmit={(e) => {

@@ -4,7 +4,7 @@ import { clock, josa, speakerColor, speakerName } from "../format";
 import { Dialog } from "../parts/Dialog";
 import { Icon } from "../parts/Icon";
 import { Menu } from "../parts/Menu";
-import { PassageHead, type Reading, ReadingChoice } from "../parts/Passage";
+import { PassageHead, type Reading, ReadingChoice, byPassage } from "../parts/Passage";
 import { MarginNote } from "../pages/Recording";
 import type { RecordData, Speaker, Utterance } from "../types";
 
@@ -31,9 +31,16 @@ export function TalkSheet({ record, locked, lit, playing, reading, onReading, on
         ...record.passages.map((p) => ({ at: p.start_ms, p })),
         ...(reading === "all" ? record.utterances.map((u) => ({ at: u.start_ms, u })) : []),
         ...record.notes.map((n) => ({ at: n.at_ms, n })),
-      ].sort((a, b) => a.at - b.at),
+      ]
+        .sort((a, b) => a.at - b.at)
+        // The name stands only where the speaker changes, as in a script.
+        .map((r, i, all) => {
+          const before = all[i - 1];
+          return "u" in r ? { ...r, same: !!before && "u" in before && before.u.speaker === r.u.speaker } : r;
+        }),
     [record.passages, record.utterances, record.notes, reading],
   );
+  const parts = useMemo(() => byPassage(rows), [rows]);
   const guessed = locked ? [] : record.speakers.filter((s) => s.guess && !s.name);
   const base = `/records/${record.id}`;
   const accept = () =>
@@ -43,7 +50,7 @@ export function TalkSheet({ record, locked, lit, playing, reading, onReading, on
   return (
     <>
       {guessed.length > 0 && (
-        <div className="guess">
+        <div className="guess" role="status">
           <p>
             {guessed.map((s, i) => (
               <span key={s.idx}>
@@ -64,30 +71,35 @@ export function TalkSheet({ record, locked, lit, playing, reading, onReading, on
         </div>
       )}
       {record.passages.length > 0 && <ReadingChoice reading={reading} set={onReading} />}
-      {rows.map((r) =>
-        "p" in r ? (
-          <PassageHead key={`p${r.p.id}`} passage={r.p} onPick={onPick} />
-        ) : "u" in r ? (
-          <Line
-            key={`u${r.u.id}`}
-            base={base}
-            u={r.u}
-            speakers={record.speakers}
-            locked={locked}
-            lit={lit.has(r.u.id)}
-            cited={cited.has(r.u.id)}
-            playing={playing === r.u.id}
-            sound={record.audio === "kept"}
-            handlers={handlers}
-          />
-        ) : (
-          <MarginNote
-            key={`n${r.n.id}`}
-            note={r.n}
-            onDelete={locked ? undefined : () => act(api.delete(`${base}/notes/${r.n.id}`))}
-          />
-        ),
-      )}
+      {parts.map((part) => (
+        <section key={part[0] && "p" in part[0] ? part[0].p.id : 0}>
+          {part.map((r) =>
+            "p" in r ? (
+              <PassageHead key={`p${r.p.id}`} passage={r.p} onPick={onPick} />
+            ) : "u" in r ? (
+              <Line
+                key={`u${r.u.id}`}
+                base={base}
+                u={r.u}
+                same={r.same}
+                speakers={record.speakers}
+                locked={locked}
+                lit={lit.has(r.u.id)}
+                cited={cited.has(r.u.id)}
+                playing={playing === r.u.id}
+                sound={record.audio === "kept"}
+                handlers={handlers}
+              />
+            ) : (
+              <MarginNote
+                key={`n${r.n.id}`}
+                note={r.n}
+                onDelete={locked ? undefined : () => act(api.delete(`${base}/notes/${r.n.id}`))}
+              />
+            ),
+          )}
+        </section>
+      ))}
       {naming !== null && <NameDialog key={naming} {...{ record, act }} index={naming} onClose={() => setNaming(null)} />}
     </>
   );
@@ -96,6 +108,7 @@ export function TalkSheet({ record, locked, lit, playing, reading, onReading, on
 interface LineProps {
   base: string;
   u: Utterance;
+  same: boolean; // the speaker of the line before goes on
   speakers: Speaker[];
   locked: boolean;
   lit: boolean;
@@ -105,14 +118,14 @@ interface LineProps {
   handlers: { current: Pick<Props, "onPlay" | "onCited" | "act"> & { setNaming: (n: number) => void } };
 }
 
-const Line = memo(function Line({ base, u, speakers, locked, lit, cited, playing, sound, handlers }: LineProps) {
+const Line = memo(function Line({ base, u, same, speakers, locked, lit, cited, playing, sound, handlers }: LineProps) {
   const [editing, setEditing] = useState(false);
   const { act, onPlay, onCited, setNaming } = handlers.current;
   const path = `${base}/utterances/${u.id}`;
   const change = (body: object) => act(api.patch(path, body));
   const name = speakerName(speakers, u.speaker);
   const next = Math.max(-1, ...speakers.map((s) => s.idx)) + 1;
-  const css = ["line", lit && "lit", cited && "cited", playing && "playing", u.hidden && "hidden-words"].filter(Boolean).join(" ");
+  const css = ["line", same && "same", lit && "lit", cited && "cited", playing && "playing", u.hidden && "hidden-words"].filter(Boolean).join(" ");
   return (
     <div className={css} id={`u${u.id}`}>
       <span className="at">

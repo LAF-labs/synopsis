@@ -22,9 +22,12 @@
   opacity: 0.5;
   cursor: default;
 }
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
 .btn.plain {
-  background: transparent;
-  border-color: var(--ink-3);
+  background: var(--paper);
+  border-color: var(--edge);
   color: var(--ink);
 }
 .btn.plain:hover:not(:disabled) {
@@ -73,7 +76,7 @@
   width: 100%;
   min-height: var(--hit);
   padding: var(--g2) var(--g3);
-  border: 1px solid var(--ink-3);
+  border: 1px solid var(--edge);
   border-radius: var(--round);
   background: var(--paper);
   color: var(--ink);
@@ -95,6 +98,9 @@ textarea.input {
   gap: var(--g3);
   align-items: flex-start;
   cursor: pointer;
+}
+.field > .tick {
+  font-weight: 400;
 }
 .tick input {
   flex: none;
@@ -121,9 +127,9 @@ textarea.input {
   display: grid;
   place-items: center;
   min-width: var(--hit);
-  min-height: 4.4rem;
+  min-height: var(--hit);
   padding: 0 var(--g4);
-  border: 1px solid var(--ink-3);
+  border: 1px solid var(--edge);
   border-radius: var(--round);
 }
 .choice input:checked + span {
@@ -137,6 +143,58 @@ textarea.input {
   outline-offset: 2px;
 }
 
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--g2);
+  min-height: var(--hit-small);
+  padding: 0.4rem var(--g3);
+  border: 1px solid transparent;
+  border-radius: var(--round);
+  background: var(--act-wash);
+  color: var(--act-deep);
+  font-size: 1.5rem;
+  text-align: left;
+  transition: background var(--quick);
+}
+.chip:hover {
+  border-color: var(--act);
+}
+.chip[aria-pressed="true"] {
+  background: var(--act);
+  color: var(--on-act);
+}
+
+/* ---- a place that is still being filled */
+.blank {
+  display: grid;
+  gap: var(--g4);
+  padding: var(--g4) 0;
+}
+.blank > i {
+  height: 1.6rem;
+  background: var(--line);
+  animation: breathe 1.6s ease-in-out infinite alternate;
+}
+.thinking::after {
+  content: "";
+  display: inline-block;
+  width: 0.8rem;
+  height: 1.6rem;
+  margin-left: 0.6rem;
+  vertical-align: text-bottom;
+  background: var(--act);
+  animation: breathe 0.7s steps(2, jump-none) infinite alternate;
+}
+@keyframes breathe {
+  from {
+    opacity: 0.9;
+  }
+  to {
+    opacity: 0.3;
+  }
+}
+
 /* ---- dialog and menu */
 dialog {
   width: min(56rem, calc(100vw - 3.2rem));
@@ -146,6 +204,15 @@ dialog {
   border-top: 6px solid var(--act);
   background: var(--paper);
   color: var(--ink);
+  transition:
+    opacity var(--quick),
+    translate var(--quick);
+}
+@starting-style {
+  dialog[open] {
+    opacity: 0;
+    translate: 0 0.8rem;
+  }
 }
 dialog.danger {
   border-top-color: var(--seal);
@@ -170,6 +237,10 @@ dialog .body {
   position: relative;
   display: inline-block;
 }
+.menu.up > .list {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
 .menu > .list {
   position: absolute;
   z-index: 20;
@@ -178,9 +249,9 @@ dialog .body {
   min-width: 22rem;
   max-width: calc(100vw - 3.2rem);
   padding: var(--g2) 0;
-  border: 1px solid var(--ink-3);
+  border: 1px solid var(--line);
   background: var(--paper);
-  box-shadow: 0 1.2rem 3.2rem rgb(8 30 22 / 0.18);
+  box-shadow: var(--raised);
 }
 .menu.left > .list {
   right: auto;
@@ -195,7 +266,7 @@ dialog .body {
   background: none;
   text-align: left;
   text-decoration: none;
-  min-height: 4.4rem;
+  min-height: var(--hit-small);
 }
 .menu .list button:hover,
 .menu .list a:hover {
@@ -248,8 +319,8 @@ dialog .body {
   justify-content: space-between;
   gap: var(--g3) var(--g5);
   padding: var(--g3) var(--g5);
-  background: var(--paper);
-  border-left: 6px solid var(--doubt-line);
+  background: color-mix(in srgb, var(--doubt-line) 9%, var(--paper));
+  border-left: 4px solid var(--doubt-line);
 }
 .notice.calm {
   margin-bottom: var(--g4);
@@ -257,6 +328,7 @@ dialog .body {
   border-left-color: var(--act);
 }
 .notice.bad {
+  background: var(--seal-wash);
   border-left-color: var(--seal);
 }
 
@@ -288,8 +360,8 @@ dialog .body {
 }
 .live-dot {
   display: inline-block;
-  width: 1.2rem;
-  height: 1.2rem;
+  width: 1rem;
+  height: 1rem;
   border-radius: 50%;
   background: var(--seal);
 }

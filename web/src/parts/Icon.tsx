@@ -16,6 +16,18 @@ const PATHS = {
   mic: <path d="M10 12.5a3 3 0 0 0 3-3v-4a3 3 0 0 0-6 0v4a3 3 0 0 0 3 3zM4.5 9.5a5.5 5.5 0 0 0 11 0M10 15v2.5" />,
   file: <path d="M10 13V4M6.5 7.5 10 4l3.5 3.5M3.5 13v3.5h13V13" />,
   down: <path d="m5 7.5 5 5 5-5" />,
+  back: <path d="M16.5 10h-13M9 4.5 3.5 10 9 15.5" />,
+  list: <path d="M3.5 5h13M3.5 10h13M3.5 15h8" />,
+  ask: <path d="M3.5 4h13v9.5H9.5L6 16.8v-3.3H3.5z" />,
+  folder: <path d="M3 15.5v-11h5l1.8 2.2H17v8.8z" />,
+  form: <path d="M4.5 3h11v14h-11zM7.5 7h5M7.5 10h5M7.5 13h2.5" />,
+  word: <path d="M4 4h12M10 4v12M7.5 16h5" />,
+  tune: <path d="M3.5 6h6M13.5 6h3M3.5 14h3M10.5 14h6M11.5 4v4M8.5 12v4" />,
+  person: <path d="M10 10a3.2 3.2 0 1 0 0-6.4A3.2 3.2 0 0 0 10 10zM3.8 17c.6-3 3-4.6 6.2-4.6s5.6 1.6 6.2 4.6" />,
+  rail: <path d="M3 4h14v12H3zM8 4v12" />,
+  back10: <path d="M4 6.5V3M4 6.5h3.5M4.3 6.3A7 7 0 1 1 3 10" />,
+  next10: <path d="M16 6.5V3M16 6.5h-3.5M15.7 6.3A7 7 0 1 0 17 10" />,
+  enter: <path d="M16 4.5V11H4.5M8 7.5 4.5 11 8 14.5" />,
   up: <path d="m5 12.5 5-5 5 5" />,
 } as const;
 

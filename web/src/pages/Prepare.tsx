@@ -3,14 +3,15 @@ import { useHere } from "../App";
 import { ApiError, api, upload } from "../api";
 import { day, size } from "../format";
 import { Icon } from "../parts/Icon";
+import { useShelf } from "../parts/Shell";
 import { Told, consent } from "../parts/Told";
+import { useWide } from "../parts/useWide";
 import { fail, say } from "../parts/toast";
 import { hand } from "../recorder/handoff";
 import { type Source, listen, microphones } from "../recorder/microphone";
 import { Room } from "../recorder/room";
 import { go } from "../router";
 import type { Entry, Folder } from "../types";
-import { useForms } from "./Home";
 
 const SOUND = ".mp3,.m4a,.wav,.flac,.ogg,.opus,.webm,.mp4,.mov,.aac,.wma,.amr,.3gp,audio/*,video/*";
 
@@ -23,7 +24,8 @@ const add = (old: string, more: string) => `${old}${old && "\n"}${more}`.slice(0
 
 export function PreparePage({ templateId }: { templateId: string }) {
   const { settings } = useHere();
-  const forms = useForms();
+  const { forms } = useShelf();
+  const wide = useWide(1001);
   const [formId, setFormId] = useState(templateId);
   const form = forms.find((f) => f.id === formId);
   const [title, setTitle] = useState("");
@@ -121,10 +123,11 @@ export function PreparePage({ templateId }: { templateId: string }) {
   const into = folders.find((f) => f.id === folder);
   const canShareCall = "getDisplayMedia" in (navigator.mediaDevices ?? {});
   return (
-    <main className="wrap slim">
+    <main className="wrap prepare">
       <div className="head">
         <div>
-          <h1>{form ? `${form.name} 기록하기` : " "}</h1>
+          <h1>새 기록</h1>
+          {form && <p className="quiet">{form.sections.map((s) => s.title).join(", ")} 칸으로 정리합니다.</p>}
           {into && (
             <p className="quiet">
               ‘{into.name}’ 폴더에 넣습니다.{into.members > 0 && " 함께 쓰는 폴더라서 폴더를 쓰는 사람도 이 기록을 봅니다."}
@@ -132,7 +135,17 @@ export function PreparePage({ templateId }: { templateId: string }) {
           )}
         </div>
       </div>
-      <div className="sheet stack">
+      <fieldset className="kinds">
+        <legend className="sr">대화의 종류</legend>
+        {forms.map((f) => (
+          <label key={f.id}>
+            <input type="radio" name="form" checked={formId === f.id} onChange={() => setFormId(f.id)} />
+            <span>{f.name}</span>
+          </label>
+        ))}
+      </fieldset>
+      <div className="ready">
+        <div className="stack">
         <fieldset className="field">
           <legend className="sr">기록 방법</legend>
           <div className="choices">
@@ -193,11 +206,29 @@ export function PreparePage({ templateId }: { templateId: string }) {
 
         <Told told={told} onTold={setTold} missed={asked} box={box} />
 
-        <details>
-          <summary className="label" style={{ cursor: "pointer", minHeight: "3.2rem" }}>
+        {progress !== null && (
+          <div className="field">
+            <div className="bar">
+              <i style={{ width: `${progress * 100}%` }} />
+            </div>
+            <p className="num">올리는 중 {Math.round(progress * 100)}%. 끝날 때까지 이 창을 닫지 마세요.</p>
+          </div>
+        )}
+        <div className="row">
+          <button type="button" className="btn" style={{ flex: "1 1 24rem" }} disabled={busy || !form || (way === "file" && !file)} onClick={start}>
+            <Icon name={way === "record" ? "mic" : "file"} />
+            {way === "record" ? "녹음 시작" : "올리고 받아쓰기"}
+          </button>
+          <button type="button" className="btn plain" onClick={() => go("/")}>
+            취소
+          </button>
+        </div>
+        </div>
+        <details open={wide || undefined}>
+          <summary className="label" onClick={(e) => wide && e.preventDefault()}>
             제목, 폴더, 외국어, 미리 알려 줄 것 (선택)
           </summary>
-          <div className="stack" style={{ marginTop: "1.6rem" }}>
+          <div className="stack">
             <div className="field">
               <label htmlFor="title">제목</label>
               <input id="title" className="input" maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} />
@@ -263,37 +294,9 @@ export function PreparePage({ templateId }: { templateId: string }) {
                 </select>
               )}
             </div>
-            <div className="field">
-              <label htmlFor="form">양식</label>
-              <select id="form" className="input" value={formId} onChange={(e) => setFormId(e.target.value)}>
-                {forms.map((f) => (
-                  <option key={f.id} value={f.id}>
-                    {f.name}
-                  </option>
-                ))}
-              </select>
-              <p className="hint">칸: {form?.sections.map((s) => s.title).join(", ")}</p>
-            </div>
           </div>
         </details>
 
-        {progress !== null && (
-          <div className="field">
-            <div className="bar">
-              <i style={{ width: `${progress * 100}%` }} />
-            </div>
-            <p className="num">올리는 중 {Math.round(progress * 100)}%. 끝날 때까지 이 창을 닫지 마세요.</p>
-          </div>
-        )}
-        <div className="row">
-          <button type="button" className="btn" style={{ flex: "1 1 24rem" }} disabled={busy || !form || (way === "file" && !file)} onClick={start}>
-            <Icon name={way === "record" ? "mic" : "file"} />
-            {way === "record" ? "녹음 시작" : "올리고 받아쓰기"}
-          </button>
-          <button type="button" className="btn plain" onClick={() => go("/")}>
-            취소
-          </button>
-        </div>
       </div>
     </main>
   );

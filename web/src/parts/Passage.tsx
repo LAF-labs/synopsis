@@ -1,6 +1,16 @@
 import { clock } from "../format";
 import type { Passage } from "../types";
 
+/** Cuts a talk where a passage begins, so that each title leaves the top together with its own lines. */
+export function byPassage<Row extends object>(rows: Row[]): Row[][] {
+  const parts: Row[][] = [];
+  for (const row of rows) {
+    if (!parts.length || "p" in row) parts.push([]);
+    parts.at(-1)?.push(row);
+  }
+  return parts;
+}
+
 /** What a stretch of the talk was about. Written, so it lies on white paper between the lines that were said. */
 export function PassageHead({ passage, onPick, children }: {
   passage: Passage;
@@ -8,10 +18,12 @@ export function PassageHead({ passage, onPick, children }: {
   children?: React.ReactNode;
 }) {
   return (
-    <section className="passage" id={`p${passage.id}`} aria-label={passage.title}>
-      <span className="num quiet small">{clock(passage.start_ms)}</span>
-      <div>
-        <h3>{passage.title}</h3>
+    <>
+      <h3 className="passage-title" id={`p${passage.id}`}>
+        <span className="num quiet small">{clock(passage.start_ms)}</span>
+        <span>{passage.title}</span>
+      </h3>
+      <div className="passage">
         <ul>
           {passage.points.map((p) => (
             <li key={p.text}>
@@ -32,7 +44,7 @@ export function PassageHead({ passage, onPick, children }: {
         </ul>
         {children}
       </div>
-    </section>
+    </>
   );
 }
 

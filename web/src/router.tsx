@@ -1,8 +1,16 @@
 import { type AnchorHTMLAttributes, type MouseEvent, useEffect, useState } from "react";
 
-const MOVED = "synopsis:moved";
+export const MOVED = "synopsis:moved";
+history.scrollRestoration = "manual"; // the browser would do it before the page is drawn
+
+/** Going back returns to the place in the list, not to its top. */
+addEventListener("popstate", () => {
+  const { y = 0 } = history.state ?? {};
+  requestAnimationFrame(() => requestAnimationFrame(() => window.scrollTo(0, y)));
+});
 
 export function go(path: string, replace = false): void {
+  if (!replace) history.replaceState({ y: window.scrollY }, "");
   history[replace ? "replaceState" : "pushState"](null, "", path);
   window.dispatchEvent(new Event(MOVED));
   window.scrollTo(0, 0);

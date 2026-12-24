@@ -5,11 +5,12 @@ interface Props {
   name?: string;
   className?: string;
   left?: boolean;
+  up?: boolean;
   children: ReactNode;
 }
 
 /** A button that opens a short list. Closes on a choice, on Escape and on a click elsewhere. */
-export function Menu({ label, name, className = "btn plain small", left, children }: Props) {
+export function Menu({ label, name, className = "btn plain small", left, up, children }: Props) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
@@ -33,7 +34,7 @@ export function Menu({ label, name, className = "btn plain small", left, childre
     }
   };
   return (
-    <div className={`menu${left ? " left" : ""}`} ref={box} onKeyDown={keys}>
+    <div className={`menu${left ? " left" : ""}${up ? " up" : ""}`} ref={box} onKeyDown={keys}>
       <button
         ref={button}
         type="button"

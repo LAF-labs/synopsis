@@ -47,7 +47,7 @@ export function FormsPage() {
           새 양식
         </button>
       </div>
-      <ul className="plain-list sheet">
+      <ul className="plain-list">
         {forms.map((f) => (
           <li key={f.id} className="listed">
             <div>
@@ -104,7 +104,7 @@ function Editor({ draft, onClose }: { draft: Draft; onClose: (changed: boolean) 
         <h1>{now.id ? "양식 고치기" : "새 양식"}</h1>
       </div>
       <form
-        className="sheet stack"
+        className="stack"
         onSubmit={(e) => {
           e.preventDefault();
           save();

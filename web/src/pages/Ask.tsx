@@ -1,21 +1,19 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { clock, day } from "../format";
+import { useShelf } from "../parts/Shell";
 import { fail } from "../parts/toast";
-import { Link, go } from "../router";
-import type { Folder, Found } from "../types";
+import { Link, MOVED, go } from "../router";
+import type { Found } from "../types";
 
 const EXAMPLES = ["아직 정하지 못한 일은?", "다음에 만날 때까지 하기로 한 일은?", "지난번과 달라진 점은?"];
 
 /** One question to many talks. */
 export function AskPage({ folderId }: { folderId: string }) {
-  const [folders, setFolders] = useState<Folder[]>([]);
+  const { folders } = useShelf();
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState("");
   const [found, setFound] = useState<Found[]>([]);
-  useEffect(() => {
-    api.get<Folder[]>("/folders").then(setFolders, fail);
-  }, []);
   const ask = async (q: string) => {
     if (q.length < 2 || busy) return;
     setBusy(q);
@@ -29,6 +27,20 @@ export function AskPage({ folderId }: { folderId: string }) {
     }
     setBusy("");
   };
+  // A question that was typed into the search box, also while this page is open
+  const now = useRef(ask);
+  now.current = ask;
+  useEffect(() => {
+    const look = () => {
+      const q = new URLSearchParams(location.search).get("q")?.trim();
+      if (!q || !location.pathname.startsWith("/ask")) return;
+      history.replaceState(history.state, "", location.pathname); // so that it is not asked again
+      void now.current(q);
+    };
+    look();
+    window.addEventListener(MOVED, look);
+    return () => window.removeEventListener(MOVED, look);
+  }, []);
   const send = (e: FormEvent) => {
     e.preventDefault();
     void ask(question.trim());
@@ -41,12 +53,12 @@ export function AskPage({ folderId }: { folderId: string }) {
           <p className="quiet">원문을 볼 수 있는 기록에서 가까운 말을 찾아 답하고, 어느 기록의 어느 말인지 보여 줍니다.</p>
         </div>
       </div>
-      <form className="sheet stack" onSubmit={send}>
+      <form className="stack asking" onSubmit={send}>
         <div className="field">
           <label htmlFor="where">어디에서</label>
           <select id="where" className="input" value={folderId} onChange={(e) => go(e.target.value ? `/ask/${e.target.value}` : "/ask", true)}>
             <option value="">볼 수 있는 모든 기록</option>
-            {folders.map((f) => (
+            {folders?.map((f) => (
               <option key={f.id} value={f.id}>
                 {f.name}
               </option>
@@ -64,7 +76,7 @@ export function AskPage({ folderId }: { folderId: string }) {
           {!found.length && !busy && (
             <div className="row">
               {EXAMPLES.map((q) => (
-                <button key={q} type="button" className="btn plain small" onClick={() => ask(q)}>
+                <button key={q} type="button" className="chip" onClick={() => ask(q)}>
                   {q}
                 </button>
               ))}
@@ -76,7 +88,7 @@ export function AskPage({ folderId }: { folderId: string }) {
         {busy && (
           <section className="found">
             <h2>{busy}</h2>
-            <p className="quiet">기록을 읽는 중입니다.</p>
+            <p className="quiet thinking">기록을 읽는 중</p>
           </section>
         )}
         {found.map((f, n) => (
