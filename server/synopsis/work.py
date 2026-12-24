@@ -647,8 +647,11 @@ class Workers:
             for _ in range(6):
                 if self._stop.wait(600):
                     return
-                if self.sso:  # what it gives to ask with is often good for half an hour only
-                    self.sign_out_gone()
+                try:
+                    if self.sso:  # what it gives to ask with is often good for half an hour only
+                        self.sign_out_gone()
+                except Exception:
+                    log.exception("Could not ask who has left the company")
 
     def sweep(self) -> None:
         """Apply the storage periods the administrator chose. They count from the day a talk came in, or its

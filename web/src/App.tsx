@@ -11,11 +11,11 @@ import { ChangePassword, SetupPage, SignInPage } from "./pages/SignIn";
 import { WordsPage } from "./pages/Words";
 import { Dialog } from "./parts/Dialog";
 import { Menu } from "./parts/Menu";
-import { Toasts, fail } from "./parts/toast";
+import { Toasts, fail, say } from "./parts/toast";
 import { Link, go, usePath } from "./router";
 import type { Settings, Start, User } from "./types";
 
-const Here = createContext<{ user: User; settings: Settings; refresh: () => void } | null>(null);
+const Here = createContext<{ user: User; settings: Settings; refresh: () => Promise<void> } | null>(null);
 export function useHere() {
   const here = useContext(Here);
   if (!here) throw new Error("Used outside the signed-in pages");
@@ -27,7 +27,7 @@ export function App() {
   const [start, setStart] = useState<Start | null>(null);
   const [problem, setProblem] = useState("");
   const refresh = useCallback(() => {
-    api.get<Start>("/start").then(
+    return api.get<Start>("/start").then(
       (s) => {
         setProblem("");
         setStart(s);
@@ -107,10 +107,11 @@ export function Top({ at }: { at: string }) {
   const { user, refresh } = useHere();
   const [open, setOpen] = useState<"" | "look" | "password">("");
   const leave = () =>
-    api.post<{ next: string | null }>("/logout").then(({ next }) => {
-      if (next) return location.assign(next); // out of the company's sign-in server too
+    api.post<{ next: string | null; still_in: boolean }>("/logout").then(async ({ next, still_in }) => {
       go("/");
-      refresh();
+      await refresh(); // nothing of this person is left for the back button
+      if (next) location.replace(next); // out of the company's sign-in server too
+      if (still_in) say("회사 로그인 서버에서는 로그아웃하지 못했습니다. 함께 쓰는 PC이면 브라우저를 모두 닫아 주세요");
     }, fail);
   const link = (href: string, name: string, on: boolean) => (
     <Link href={href} aria-current={on ? "page" : undefined}>

@@ -150,7 +150,8 @@ def logout(request: Request, response: Response, user: SignedIn, svc: Svc, log: 
     auth.end_session(svc.db, token)
     log(user, "logout")
     response.delete_cookie(auth.COOKIE, path="/")
-    return {"ok": True, "next": svc.sso.way_out(kept, _here(request, svc) + "/") if svc.sso and kept else None}
+    out = svc.sso.way_out(kept, _here(request, svc) + "/") if svc.sso and kept else None
+    return {"ok": True, "next": out, "still_in": bool(kept and not out)}  # still in at the company's server
 
 
 # ---- the company's sign-in server

@@ -10,9 +10,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import re
 import secrets
 import ssl
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +28,7 @@ from .db import Database, dumps
 from .directory import Person
 from .netguard import private_addresses
 
+log = logging.getLogger("synopsis")
 TIMEOUT = 10  # seconds
 KNOWN_FOR = 3600  # seconds until the server is asked for its addresses again
 SLACK = 60  # seconds that two clocks may differ
@@ -35,6 +38,10 @@ KIND = "oidc:"  # how the lasting ids of these people start
 
 class SsoError(RuntimeError):
     """The sign-in server cannot be asked, or its answer makes no sense."""
+
+
+class Away(SsoError):
+    """The sign-in server does not answer at all."""
 
 
 class Refused(SsoError):
@@ -76,7 +83,8 @@ class Sso:
             raise ValueError("SYNOPSIS_LDAP_URL과 SYNOPSIS_OIDC_ISSUER 가운데 하나만 적어 주세요.")
         self._cfg, self._issuer = cfg, cfg.oidc_issuer
         self._scopes = " ".join(dict.fromkeys(["openid", *cfg.oidc_scopes.split()]))
-        self._known: tuple[float, dict[str, Any]] | None = None
+        self._known: tuple[float, dict[str, Any]] | None = None  # good until
+        self._lines = threading.BoundedSemaphore(8)
         self.name = url.netloc
 
     # ---- talking to the server
@@ -87,19 +95,35 @@ class Sso:
             raise SsoError(f"통합 로그인 서버가 https가 아닌 주소를 알려 줍니다: {url[:200]}")
         if self._cfg.oidc_ca and not Path(self._cfg.oidc_ca).is_file():
             raise SsoError(f"통합 로그인 서버의 인증서 파일이 없습니다: {self._cfg.oidc_ca}")
+        # A server that hangs must not hold every thread: recordings need them
+        if not self._lines.acquire(timeout=1):
+            raise Away("통합 로그인 서버가 느려 더 묻지 않습니다.")
         try:
             private_addresses(parts.hostname, parts.port or 443, always=True)
             trust = ssl.create_default_context(cafile=self._cfg.oidc_ca or None)
             # Not through a proxy named in the environment: the secret would pass it
             with httpx.Client(verify=trust, timeout=TIMEOUT, trust_env=False) as client:
                 return client.request(method, url, **kwargs)
-        except (httpx.HTTPError, OSError, RuntimeError) as e:
-            raise SsoError(f"통합 로그인 서버에 물어볼 수 없습니다. ({e})") from e
+        except (httpx.HTTPError, httpx.InvalidURL, OSError, RuntimeError, ValueError) as e:
+            raise Away(f"통합 로그인 서버에 물어볼 수 없습니다. ({e})") from e
+        finally:
+            self._lines.release()
 
     def _server(self) -> dict[str, Any]:
-        """The server's own account of where to go for what."""
-        if self._known and time.monotonic() - self._known[0] < KNOWN_FOR:
-            return self._known[1]
+        """The server's own account of where to go for what. An old one is better than none."""
+        known = self._known
+        if known and time.monotonic() < known[0]:
+            return known[1]
+        try:
+            found = self._look()
+        except SsoError:
+            if not known:
+                raise
+            found = known[1]
+            self._known = (time.monotonic() + TIMEOUT, found)
+        return found
+
+    def _look(self) -> dict[str, Any]:
         r = self._ask("GET", f"{self._issuer.rstrip('/')}/.well-known/openid-configuration")
         found = _json(r)
         if r.status_code != 200 or not all(
@@ -112,7 +136,7 @@ class Sso:
             raise SsoError(f"SYNOPSIS_OIDC_ISSUER를 서버가 말하는 대로 적어 주세요: {found['issuer'][:200]}")
         if urlsplit(found["authorization_endpoint"]).scheme != "https":
             raise SsoError("통합 로그인 서버가 https가 아닌 로그인 화면을 알려 줍니다.")
-        self._known = (time.monotonic(), found)
+        self._known = (time.monotonic() + KNOWN_FOR, found)
         return found
 
     def _tokens(self, **form: str) -> dict[str, Any]:
@@ -189,7 +213,8 @@ class Sso:
         try:
             same = not token or f"{KIND}{self._issuer}#{self._read(token)['sub']}" == key
         except SsoError:
-            same = False
+            log.warning("The sign-in server lets a person stay, but its ID token could not be read")
+            token, same = None, True
         if not same:
             raise Refused("이 사람의 답이 아닙니다.")
         return Pass(_str(got.get("refresh_token")) or kept.refresh, token or kept.id_token)
@@ -218,9 +243,8 @@ class Sso:
 
     def check(self) -> str | None:
         """What is wrong, for the administrator."""
-        self._known = None
         try:
-            self._server()
+            self._look()
         except SsoError as e:
             return str(e)
         return None
@@ -254,23 +278,32 @@ def _str(value: Any) -> str:
 def sign_out_refused(db: Database, sso: Sso, hours: float) -> list[dict[str, Any]]:
     """End the sessions of people the server no longer lets in. If it does not answer, nobody is signed out.
 
-    Without a refresh token there is nothing to ask with: such a session ends `hours` after it began."""
+    All of these sessions end `hours` after they began, used or not: some servers go on giving tokens to a
+    person who may no longer come in, and some give nothing to ask with."""
+    db.run(
+        "DELETE FROM sessions WHERE created_at < ? AND user_id IN (SELECT id FROM users WHERE directory LIKE ?)",
+        time.time() - hours * 3600,
+        f"{KIND}%",
+    )
     gone = []
     for row in db.all(
-        "SELECT s.token, s.pass, s.created_at, u.id, u.login, u.name, u.directory FROM sessions s"
+        "SELECT s.token, s.pass, u.id, u.login, u.name, u.directory FROM sessions s"
         " JOIN users u ON u.id = s.user_id WHERE u.directory LIKE ?",
         f"{KIND}%",
     ):
         kept = Pass.read(row["pass"])
         if not kept.refresh:
-            if time.time() - row["created_at"] > hours * 3600:
-                db.run("DELETE FROM sessions WHERE token = ?", row["token"])
             continue
         try:
             fresh = sso.still(kept, row["directory"])
         except Refused:
             db.run("DELETE FROM sessions WHERE token = ?", row["token"])
             gone.append(row)
+        except Away as e:
+            log.error("Could not ask who has left the company: %s", e)
+            break
+        except SsoError as e:  # this one answer: the others are still asked about
+            log.error("Could not ask whether %s may still come in: %s", row["login"], e)
         else:
             db.run("UPDATE sessions SET pass = ? WHERE token = ?", str(fresh), row["token"])
     return gone

@@ -11,7 +11,7 @@ from conftest import PASSWORD
 from fastapi.testclient import TestClient
 from synopsis.config import Config
 from synopsis.db import now
-from synopsis.sso import Sso, SsoError
+from synopsis.sso import Away, Sso, SsoError
 
 ISSUER = "https://sso.corp.test/realms/corp"
 SETTINGS = {"oidc_issuer": ISSUER, "oidc_client": "synopsis", "oidc_secret": "s3cret:%"}
@@ -30,7 +30,7 @@ class FakeServer(Sso):
 
     def _ask(self, method, url, **kwargs):
         if self.down:
-            raise SsoError("sso.corp.test 응답 없음")
+            raise Away("sso.corp.test 응답 없음")
         if url.endswith("/openid-configuration"):
             return httpx.Response(200, json=self.about())
         form = kwargs["data"]
@@ -111,7 +111,7 @@ def test_people_who_cannot_come_in_are_told_why(app, boss, company):
     kim, _ = enter(app, company)
     boss.patch(f"/api/admin/users/{user(kim)['id']}", json={"active": False})
     assert enter(app, company)[1] == "/?refused=closed"
-    company._known, company.down = None, True
+    company._known, company.down = None, True  # just started, and it has never answered
     away = TestClient(app, follow_redirects=False).get("/api/company")
     assert away.headers["location"] == "/?refused=away"
 
@@ -130,8 +130,41 @@ def test_people_who_leave_are_signed_out(svc, app, boss, company):
     assert user(lee)["login"] == "lee@corp.test" and user(boss)
 
 
-def test_a_server_that_cannot_be_asked_again(svc, app, boss, company):
-    company.refresh = False
+def test_one_strange_answer_does_not_hide_who_has_left(svc, app, boss, company, monkeypatch):
+    company.people["02"] = {"preferred_username": "lee"}
+    kim, lee = enter(app, company)[0], enter(app, company, "02")[0]
+    company.twist = {"exp": 1}  # the clocks differ: no reason to sign anyone out
+    svc.workers.sweep()
+    assert user(kim) and user(lee)
+    company.twist = {}
+    del company.people["02"]
+    ask, still = company.still, []
+
+    def strange(kept, key):
+        still.append(key)
+        if key.endswith("#01"):
+            raise SsoError("500")
+        return ask(kept, key)
+
+    monkeypatch.setattr(company, "still", strange)
+    svc.workers.sweep()
+    assert len(still) == 2 and user(kim) and user(lee) is None
+    assert "회사 계정이 없어지거나 막힘" in boss.get("/api/admin/audit").text
+
+
+def test_signing_out_works_while_the_server_is_away(app, boss, company):
+    kim, _ = enter(app, company)
+    company._known, company.down = (0, company._known[1]), True
+    assert kim.post("/api/logout").json()["next"]
+    company.down = False
+    kim, _ = enter(app, company)
+    company._known, company.down = None, True
+    assert kim.post("/api/logout").json() == {"ok": True, "next": None, "still_in": True}
+
+
+@pytest.mark.parametrize("refresh", [True, False])
+def test_a_day_later_everyone_signs_in_again(svc, app, boss, company, refresh):
+    company.refresh = refresh
     kim, _ = enter(app, company)
     svc.workers.sweep()
     assert user(kim)
