@@ -150,7 +150,11 @@ def _read(answer: dict[str, Any], sections: Sequence[dict[str, str]], known: set
             if (who := extra.get("who")) and text.startswith((f"{who}:", f"{who} :")):
                 text = text.removeprefix(who).lstrip(" :")
             cites = sorted({c for c in raw.get("cites", []) if c in known})
-            items.append(Item(s["key"], text, cites, extra))
+            again = next((i for i in items if (i.section, i.text, i.extra) == (s["key"], text, extra)), None)
+            if again:  # small models get stuck on a line
+                again.cites = sorted({*again.cites, *cites})
+            else:
+                items.append(Item(s["key"], text, cites, extra))
     return items
 
 

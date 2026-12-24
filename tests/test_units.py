@@ -283,6 +283,13 @@ def test_what_the_parts_share_is_written_once():
     assert long_note(parts, lambda a, b: "같음")[0] == [("벨트를 전부 바꾸기로 함", [14, 15], False)]
 
 
+def test_a_line_that_the_model_got_stuck_on_is_written_once():
+    assert long_note([[("그림을 넣기로 함", [2]), ("그림을 넣기로 함", [3]), ("옮기기로 함", [3])], []])[0] == [
+        ("그림을 넣기로 함", [2, 3], False),
+        ("옮기기로 함", [3], False),
+    ]
+
+
 def test_a_corrected_date_is_not_taken_for_a_repeat():
     parts = [[("출시일을 1월 12일로 정함", [14])], [("출시일을 1월 19일로 정함", [14, 20])]]
     assert [text for text, *_ in long_note(parts)[0]] == ["출시일을 1월 12일로 정함", "출시일을 1월 19일로 정함"]
