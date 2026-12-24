@@ -14,6 +14,7 @@ from ..db import Database
 from ..directory import Directory
 from ..records import Store
 from ..speech.asr import Desk
+from ..sso import Sso
 from ..work import Workers
 from ..writer.llm import Writer
 
@@ -28,6 +29,7 @@ class Services:
     workers: Workers
     brake: auth.Brake
     directory: Directory | None = None
+    sso: Sso | None = None
 
 
 def services(connection: HTTPConnection) -> Services:

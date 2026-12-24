@@ -100,9 +100,16 @@ def _token_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def start_session(db: Database, user_id: str) -> str:
+def start_session(db: Database, user_id: str, kept: str = "") -> str:
     token = secrets.token_urlsafe(32)
-    db.run("INSERT INTO sessions VALUES (?,?,?,?)", _token_hash(token), user_id, now(), now())
+    db.run(
+        "INSERT INTO sessions (token, user_id, created_at, seen_at, pass) VALUES (?,?,?,?,?)",
+        _token_hash(token),
+        user_id,
+        now(),
+        now(),
+        kept,
+    )
     return token
 
 
@@ -120,6 +127,10 @@ def session_user(db: Database, token: str | None, hours: float) -> dict[str, Any
     if now() - row.pop("seen_at") > 60:
         db.run("UPDATE sessions SET seen_at = ? WHERE token = ?", now(), _token_hash(token))
     return row
+
+
+def session_pass(db: Database, token: str) -> str:
+    return db.value("SELECT pass FROM sessions WHERE token = ?", _token_hash(token)) or ""
 
 
 def end_session(db: Database, token: str) -> None:

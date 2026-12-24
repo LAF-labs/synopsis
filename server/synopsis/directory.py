@@ -45,6 +45,7 @@ class Person:
     name: str
     dn: str
     disabled: bool  # or past its last day
+    unique: bool = True  # nobody else over there has this login now
 
 
 class Directory:
@@ -186,7 +187,9 @@ def admit(db: Database, person: Person, typed: str) -> tuple[dict[str, Any] | No
         other = db.one("SELECT * FROM users WHERE login = ? AND directory != ?", login, person.key)
         if other and not other["directory"]:
             raise Taken("같은 아이디를 쓰는 Synopsis 계정이 있습니다. 관리자에게 알려 주세요.")
-        if other:  # the login has gone to somebody else: the one before keeps the records, not the login
+        if other and not person.unique:  # so nobody has lost it: only what is shown here has to differ
+            login = user["login"] if user else f"{login[:30]}~{secrets.token_hex(3)}"
+        elif other:  # the login has gone to somebody else: the one before keeps the records, not the login
             old = f"{login[:30]}~{secrets.token_hex(3)}"
             con.execute("UPDATE users SET login = ? WHERE id = ?", (old, other["id"]))
             end_sessions(db, other["id"])

@@ -67,6 +67,16 @@ Active Directory나 다른 LDAP 서버의 아이디와 비밀번호로 들어올
 
 이어졌는지는 관리 화면의 ‘상태’에서 확인합니다.
 
+### 통합 로그인 서버(OIDC)
+
+회사에 Keycloak이나 AD FS처럼 OpenID Connect를 쓰는 로그인 서버가 건물 안에 있으면 그 화면에서 로그인하고 들어올 수 있습니다. Keycloak 26으로 시험했습니다. LDAP과 함께 쓸 수는 없으니 하나만 고르세요. 나중에 바꾸면 같은 사람도 새 계정이 되어 전 기록을 보지 못합니다.
+
+구글이나 마이크로소프트의 인터넷 로그인은 외부 주소라서 잇지 않습니다. 사용자의 PC도 로그인 서버에 닿아야 합니다.
+
+1. 로그인 서버에 비밀 값이 있는 클라이언트(confidential client)를 하나 만듭니다. 돌아올 주소는 `https://접속할이름/api/company/back`, 로그아웃 뒤 돌아올 주소는 `https://접속할이름/`입니다.
+2. Synopsis를 써도 되는 사람을 로그인 서버에서 정합니다. 정하지 않으면 그 서버에 계정이 있는 모두가 들어올 수 있습니다.
+3. Docker에서는 `.env.example`의 `OIDC_` 항목을 채우고 인증서를 `deploy/certs/oidc.crt`에 넣습니다. Docker 없이 쓰면 아래의 `SYNOPSIS_OIDC_` 항목을 정합니다.
+
 ## 설정
 
 모두 환경 변수입니다.
@@ -88,6 +98,10 @@ Active Directory나 다른 LDAP 서버의 아이디와 비밀번호로 들어올
 | `SYNOPSIS_LDAP_BASE`, `SYNOPSIS_LDAP_USER`, `SYNOPSIS_LDAP_PASSWORD` | 없음 | 찾을 곳과 조회 계정 |
 | `SYNOPSIS_LDAP_FILTER` | `(&(objectClass=user)(sAMAccountName={login}))` | 들어올 수 있는 사람. Active Directory가 아니면 `(&(objectClass=inetOrgPerson)(uid={login}))`처럼 바꿉니다 |
 | `SYNOPSIS_LDAP_CA` | 서버의 기본 목록 | 계정 서버의 인증서를 발급한 기관의 인증서 파일 |
+| `SYNOPSIS_OIDC_ISSUER` | 없음 | 통합 로그인 서버. `https://sso.corp.local/realms/corp`. 서버가 말하는 issuer와 글자까지 같아야 합니다 |
+| `SYNOPSIS_OIDC_CLIENT`, `SYNOPSIS_OIDC_SECRET` | 없음 | 그 서버에 만든 클라이언트의 이름과 비밀 값 |
+| `SYNOPSIS_OIDC_SCOPES` | `openid profile` | 갱신 토큰을 따로 청해야 주는 서버이면 `openid profile offline_access` |
+| `SYNOPSIS_OIDC_CA` | 서버의 기본 목록 | 통합 로그인 서버의 인증서를 발급한 기관의 인증서 파일 |
 | `SYNOPSIS_DIARIZER` | `auto` | `nemotron`, `pyannote` |
 | `SYNOPSIS_THREADS` | 코어 수 - 1 | 음성 처리에 쓰는 스레드 |
 | `SYNOPSIS_SESSION_HOURS` | `10` | 쓰지 않을 때 로그인이 끝나는 시간 |

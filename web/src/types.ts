@@ -40,7 +40,7 @@ export interface Settings {
 
 export interface Start {
   setup: boolean;
-  company: boolean; // company accounts can sign in
+  company: "" | "password" | "sso"; // how company accounts sign in
   user: User | null;
   place: string;
   version: string;

@@ -2,20 +2,23 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import shutil
 import time
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, StringConstraints
 
-from .. import __version__, audit, auth, directory
+from .. import __version__, audit, auth, directory, sso
 from ..db import now
 from .deps import Admin, Log, Me, SignedIn, Svc
 
 router = APIRouter()
 FAILS_AFTER = 1.0  # seconds
+ASKING = "synopsis_asking"  # the cookie of a browser that has gone to the company's sign-in server
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 Login = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z0-9._-]{2,40}$")]
 Password = Annotated[str, StringConstraints(max_length=200)]
@@ -82,7 +85,7 @@ def start(request: Request, svc: Svc) -> dict:
     user = auth.session_user(svc.db, request.cookies.get(auth.COOKIE), svc.cfg.session_hours)
     settings = svc.store.settings()
     out = {"setup": _is_new(svc), "user": user, "place": settings["place"], "version": __version__}
-    out["company"] = svc.directory is not None
+    out["company"] = "sso" if svc.sso else "password" if svc.directory else ""
     if user:
         out["settings"] = settings
     return out
@@ -141,11 +144,97 @@ def login(body: SignIn, request: Request, response: Response, svc: Svc, log: Log
 
 
 @router.post("/logout")
-def logout(request: Request, response: Response, user: SignedIn, svc: Svc, log: Log) -> dict:
-    auth.end_session(svc.db, request.cookies[auth.COOKIE])
-    log(user, "logout")
+def logout(request: Request, response: Response, svc: Svc, log: Log, company: bool = False) -> dict:
+    """Also without a session: it may have ended here, but not at the company's sign-in server.
+    The page then says whether it was a `company` account."""
+    token = request.cookies.get(auth.COOKIE, "")
+    user = auth.session_user(svc.db, token, svc.cfg.session_hours)
+    kept = auth.session_pass(svc.db, token)
+    auth.end_session(svc.db, token)
+    if user:
+        log(user, "logout")
     response.delete_cookie(auth.COOKIE, path="/")
-    return {"ok": True}
+    there = svc.sso is not None and (bool(kept) or (company and not user))
+    out = svc.sso.way_out(kept, _here(request, svc) + "/") if there else None
+    return {"ok": True, "next": out, "still_in": there and not out}  # still in at the company's server
+
+
+# ---- the company's sign-in server
+
+
+def _here(request: Request, svc: Svc) -> str:
+    scheme = request.url.scheme if svc.cfg.insecure_http else "https"
+    return f"{scheme}://{request.headers.get('host', '')}"
+
+
+def _back(request: Request, svc: Svc) -> str:
+    return _here(request, svc) + "/api/company/back"
+
+
+def _refused(why: Literal["away", "again", "no", "closed", "taken"]) -> Response:
+    """To the sign-in page, which says what each of these means."""
+    response = RedirectResponse(f"/?refused={why}", 303)
+    response.delete_cookie(ASKING, path="/api/company")
+    return response
+
+
+@router.get("/company")
+def company(request: Request, svc: Svc, afresh: bool = False) -> Response:
+    if not svc.sso:
+        raise HTTPException(404, "회사 계정으로 로그인하도록 설정되어 있지 않습니다.")
+    secret = sso.new_secret()
+    try:
+        response = RedirectResponse(svc.sso.way_in(secret, _back(request, svc), afresh), 303)
+    except sso.SsoError as e:
+        logging.getLogger("synopsis").error("Company sign-in failed: %s", e)
+        return _refused("away")
+    # Lax, not strict: the browser comes back from another site
+    response.set_cookie(
+        ASKING,
+        secret,
+        httponly=True,
+        samesite="lax",
+        secure=not svc.cfg.insecure_http,
+        path="/api/company",
+        max_age=600,
+    )
+    return response
+
+
+@router.get("/company/back")
+def company_back(request: Request, svc: Svc, log: Log, code: str = "", state: str = "", error: str = "") -> Response:
+    if not svc.sso:
+        return _refused("away")
+    secret = request.cookies.get(ASKING, "")
+    if not secret or not hmac.compare_digest(state.encode(), sso.derived(secret, "state").encode()):
+        return _refused("again")  # another browser, another site, or too late
+    if error or not code:
+        key = f"company:{request.client.host if request.client else ''}"
+        if not svc.brake.wait(key):  # anyone can come here with an error, as often as they like
+            log(None, "login_failed", detail="회사 로그인 서버에서 거절하거나 취소함")
+            svc.brake.failed(key)
+        return _refused("no" if error == "access_denied" else "again")
+    try:
+        person, kept = svc.sso.sign_in(code, secret, _back(request, svc))
+        user, new = directory.admit(svc.db, person, person.login)
+    except sso.Refused:
+        return _refused("again")
+    except directory.Taken:
+        log(None, "login_failed", detail=f"회사 계정과 같은 아이디가 있음: {person.login}")
+        return _refused("taken")
+    except sso.SsoError as e:
+        logging.getLogger("synopsis").error("Company sign-in failed: %s", e)
+        return _refused("away")
+    if not user:
+        log(None, "login_failed", detail=person.login)
+        return _refused("closed")
+    if new:
+        log(user, "user_new", detail=f"회사 계정으로 처음 로그인 ({user['login']})")
+    log(user, "login")
+    response = RedirectResponse("/?entered", 303)
+    response.delete_cookie(ASKING, path="/api/company")
+    _cookie(response, svc, auth.start_session(svc.db, user["id"], str(kept)))
+    return response
 
 
 @router.post("/password")
@@ -263,12 +352,13 @@ def system(_: Admin, svc: Svc) -> dict:
         except Exception as e:
             return {"name": "", "error": str(e)}
 
+    accounts = svc.directory or svc.sso
     return {
         "speech": probe(lambda: svc.desk.engine),
         "second": None if svc.cfg.second == "off" else probe(lambda: svc.desk.second),
         "speakers": probe(lambda: make_diarizer(svc.cfg)),
         "writer": {"name": f"{svc.cfg.llm_model} ({svc.cfg.llm_url})", "error": svc.writer.ready()},
-        "directory": svc.directory and {"name": svc.directory.name, "error": svc.directory.check()},
+        "directory": accounts and {"name": accounts.name, "error": accounts.check()},
         "queue": svc.db.value("SELECT count(*) FROM jobs WHERE tries >= 0"),
         "disk": {"free": disk.free, "total": disk.total, "audio": used},
         "records": svc.db.value("SELECT count(*) FROM records"),

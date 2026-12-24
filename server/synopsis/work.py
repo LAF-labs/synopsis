@@ -23,6 +23,7 @@ from .records import FAILED, PAUSED, READY, SILENCE, WORKING, Store, correct
 from .speech.asr import SECOND, Desk
 from .speech.diarize import FRAME_MS, Turn, frame_energy, go_on_from, make_diarizer, segments, speech_map
 from .speech.vad import voiced
+from .sso import KIND, Sso, sign_out_refused
 from .writer.llm import Writer, WriterError
 from .writer.notes import Line, Note, guess_roles, write_note
 from .writer.passages import Passage, find_passages
@@ -114,8 +115,10 @@ class Workers:
 
     KINDS = {"speech": ("speech", "listen"), "writing": ("note", "sheet", "translation", "passages")}  # noqa: RUF012
 
-    def __init__(self, store: Store, desk: Desk, writer: Writer, directory: Directory | None = None):
-        self.store, self.desk, self.writer, self.directory = store, desk, writer, directory
+    def __init__(
+        self, store: Store, desk: Desk, writer: Writer, directory: Directory | None = None, sso: Sso | None = None
+    ):
+        self.store, self.desk, self.writer, self.directory, self.sso = store, desk, writer, directory, sso
         self._wake = {name: threading.Event() for name in self.KINDS}
         self._stop = threading.Event()
         self._turns: dict[str, dict[str, int]] = {name: {} for name in self.KINDS}  # who had a turn, and when
@@ -641,8 +644,14 @@ class Workers:
                 self.sweep()
             except Exception:
                 log.exception("Clean-up failed")
-            if self._stop.wait(3600):
-                return
+            for _ in range(6):
+                if self._stop.wait(600):
+                    return
+                try:
+                    if self.sso:  # what it gives to ask with is often good for half an hour only
+                        self.sign_out_gone()
+                except Exception:
+                    log.exception("Could not ask who has left the company")
 
     def sweep(self) -> None:
         """Apply the storage periods the administrator chose. They count from the day a talk came in, or its
@@ -683,14 +692,25 @@ class Workers:
         ):
             self.add(r["id"], "translation")
         db.run("DELETE FROM sessions WHERE seen_at < ?", now() - self.store.cfg.session_hours * 3600)
-        if self.directory:
-            try:
-                for user in sign_out_gone(db, self.directory):
-                    audit.log(db, user, "logout", detail="회사 계정이 없어지거나 막힘")
-            except (RuntimeError, OSError) as e:
-                log.error("Could not ask the directory who has left: %s", e)
-        else:  # company accounts were turned off, and nobody checks any more who has left
-            db.run("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE directory != '')")
+        self.sign_out_gone()
+
+    def sign_out_gone(self) -> None:
+        """People who left the company, and those of a sign-in that was turned off: nobody checks on them any more."""
+        db = self.store.db
+        for on, kind in ((self.directory, "NOT LIKE"), (self.sso, "LIKE")):
+            if not on:
+                db.run(
+                    "DELETE FROM sessions WHERE user_id IN"
+                    f" (SELECT id FROM users WHERE directory != '' AND directory {kind} '{KIND}%')"
+                )
+        try:
+            for user in sign_out_gone(db, self.directory) if self.directory else []:
+                audit.log(db, user, "logout", detail="회사 계정이 없어지거나 막힘")
+            for user in sign_out_refused(db, self.sso, self.store.cfg.session_hours) if self.sso else []:
+                # The server does not say which: blocked, signed out over there, or away for too long
+                audit.log(db, user, "logout", detail="회사 로그인 서버에서 로그인이 끝남")
+        except (RuntimeError, OSError) as e:
+            log.error("Could not ask who has left the company: %s", e)
 
     def _clean(self, record_id: str, action: str, why: str) -> None:
         try:

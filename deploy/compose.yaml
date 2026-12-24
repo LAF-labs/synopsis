@@ -38,6 +38,11 @@ services:
       SYNOPSIS_LDAP_PASSWORD: ${LDAP_PASSWORD:-}
       SYNOPSIS_LDAP_FILTER: ${LDAP_FILTER:-}
       SYNOPSIS_LDAP_CA: ${LDAP_SERVER:+/certs/ldap.crt}
+      SYNOPSIS_OIDC_ISSUER: ${OIDC_ISSUER:-}
+      SYNOPSIS_OIDC_CLIENT: ${OIDC_CLIENT:-}
+      SYNOPSIS_OIDC_SECRET: ${OIDC_SECRET:-}
+      SYNOPSIS_OIDC_SCOPES: ${OIDC_SCOPES:-}
+      SYNOPSIS_OIDC_CA: ${OIDC_ISSUER:+/certs/oidc.crt}
       SYNOPSIS_TIMEZONE: ${SYNOPSIS_TIMEZONE:-Asia/Seoul}
     volumes:
       - data:/data
@@ -67,10 +72,10 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    command: ["synopsis", "relay", "8080=${MODEL_SERVER:-}", "8081=${SPEECH_SERVER:-}", "636=${LDAP_SERVER:-}"]
+    command: ["synopsis", "relay", "8080=${MODEL_SERVER:-}", "8081=${SPEECH_SERVER:-}", "636=${LDAP_SERVER:-}", "${OIDC_PORT:-443}=${OIDC_SERVER:-}"]
     networks:
       front:
-      inside: { aliases: ["${LDAP_NAME:-directory}"] } # 인증서에 적힌 이름으로 닿아야 합니다
+      inside: { aliases: ["${LDAP_NAME:-directory}", "${OIDC_NAME:-accounts}"] } # 인증서에 적힌 이름으로 닿아야 합니다
 
   models:
     image: synopsis

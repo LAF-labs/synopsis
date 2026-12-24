@@ -115,6 +115,8 @@ MIGRATIONS = [
     "ALTER TABLE jobs ADD COLUMN done_ms INTEGER NOT NULL DEFAULT 0",
     # The voices hardly stood out from the noise around them, so more words than usual may be wrong.
     "ALTER TABLE records ADD COLUMN noisy INTEGER NOT NULL DEFAULT 0",
+    # What the company's sign-in server gave for this session, to ask later whether the person may still come in.
+    "ALTER TABLE sessions ADD COLUMN pass TEXT NOT NULL DEFAULT ''",
 ]
 
 

@@ -147,6 +147,15 @@
   gap: var(--g5);
   padding: var(--g6);
 }
+.door summary {
+  cursor: pointer;
+  min-height: 3.2rem;
+}
+.door details > div {
+  display: grid;
+  gap: var(--g5);
+  padding-top: var(--g4);
+}
 @media (max-width: 900px) {
   .door {
     grid-template-columns: 1fr;

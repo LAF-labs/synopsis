@@ -30,6 +30,8 @@ cd web && npm run build && npm test               # 가짜 모델 서버를 켜�
 
 가짜 계정 서버로는 부족하다. Ubuntu 컨테이너에 `samba-ad-dc`를 깔고 `samba-tool domain provision`으로 Active Directory를 하나 띄워, 맞는 비밀번호, 틀린 비밀번호, 그룹 밖 사람, 막힌 계정, 만료된 계정, 답하지 않는 서버를 모두 해 본다. compose 구성에서 `relay`를 거쳐서도 한 번 로그인한다.
 
+통합 로그인(`sso.py`)은 `keycloak/keycloak` 이미지로 본다. `start-dev --import-realm`에 앞은 `caddy:2`로 HTTPS를 세우고, `/etc/hosts`에 이름을 적고, 그 이름을 `NO_PROXY`에 넣는다(안 그러면 Chromium만 연결이 끊긴다). 브라우저로 들어오기, 보던 화면으로 돌아오기, 로그아웃 뒤 비밀번호를 다시 묻는지, Synopsis에 같은 아이디가 있을 때, 계정을 막은 뒤 쓰던 사람이 나가지는지, 서버를 껐을 때 아무도 나가지 않는지 해 본다.
+
 ## 문서 읽기(`papers.py`)를 건드렸을 때
 
 시험의 파일은 손으로 만든 작은 것이라 부족하다. 한글과 워드가 실제로 저장한 파일로도 본다. 공개된 hwpx 모음은 python-hwpx, hwpxlib 레포에 있다. 뽑은 글을 XML의 글자와 견주고, 표의 칸, 변경 추적, 메모, 위첨자가 있는 파일은 직접 읽는다. 사람의 실제 문서는 쓰지 않는다.
