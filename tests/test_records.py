@@ -346,7 +346,8 @@ def test_a_number_heard_differently_the_second_time_is_flagged(svc, boss, join):
     reader = join("kim", "김실장")  # may read the note, not the words
     boss.put(f"/api/records/{rid}/shares", json={"user_id": reader.user_id, "access": "note"})
     seen = reader.get(f"/api/records/{rid}")
-    assert "14" not in seen.text and "받아쓴 숫자가 확실하지 않습니다" in seen.text
+    assert "또는" not in seen.text and "십사" not in seen.text  # not 14: a time stamp may have it
+    assert "받아쓴 숫자가 확실하지 않습니다" in seen.text
 
     # A person listens, and it was right.
     assert boss.patch(f"/api/records/{rid}/utterances/{third['id']}", json={"settled": True}).status_code == 200
