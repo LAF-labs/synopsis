@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field, StringConstraints
+from starlette.concurrency import run_in_threadpool
 
+from .. import papers
 from ..db import dumps, new_id, now
 from ..writer.templates import BUILTIN, FOLLOW_UPS
 from ..writer.translate import LANGUAGES
 from .deps import Me, Svc
 
 router = APIRouter()
+reading: set[str] = set()  # people whose paper is being read, one each
+two_at_a_time = asyncio.Semaphore(2)  # a recording needs the machine more
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]
 
 
@@ -36,6 +41,30 @@ class Term(BaseModel):
     word: Short
     misheard: list[Short] = Field(default=[], max_length=20)
     about: Annotated[str, StringConstraints(strip_whitespace=True, max_length=120)] = ""
+
+
+@router.post("/paper-text")
+async def paper_text(request: Request, user: Me) -> dict:
+    """The text of a file, for the person to look over. Neither the file nor the text is kept."""
+    if user["id"] in reading:
+        raise HTTPException(429, "다른 파일을 읽고 있습니다. 끝난 뒤에 다시 골라 주세요.")
+    reading.add(user["id"])
+    try:
+        data = bytearray()
+        async with asyncio.timeout(60):  # a connection that went away must not keep the person waiting
+            async for chunk in request.stream():
+                data += chunk
+                if len(data) > papers.MAX_FILE:
+                    raise HTTPException(413, f"파일이 너무 큽니다. {papers.MAX_FILE >> 20}MB까지 읽을 수 있습니다.")
+        async with two_at_a_time:
+            paper = await run_in_threadpool(papers.read, bytes(data))
+        return paper._asdict()
+    except TimeoutError as e:
+        raise HTTPException(408, "파일을 받지 못했습니다. 다시 골라 주세요.") from e
+    except papers.PaperError as e:
+        raise HTTPException(422, str(e)) from e
+    finally:
+        reading.discard(user["id"])
 
 
 @router.get("/templates")

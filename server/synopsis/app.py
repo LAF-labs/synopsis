@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -9,7 +10,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import __version__
+from . import __version__, papers
 from .api import folders, library, live, people, records
 from .api.deps import Services, same_origin
 from .auth import Brake
@@ -21,6 +22,8 @@ from .speech.asr import Desk
 from .vault import Vault
 from .work import Workers
 from .writer.llm import Writer, WriterError
+
+log = logging.getLogger("synopsis")
 
 # The page may only talk to the server it came from. Nothing is loaded from the internet.
 HEADERS = {
@@ -56,6 +59,8 @@ def create_app(services: Services | None = None) -> FastAPI:
         svc.db.run("UPDATE records SET status = ?, step = '' WHERE step = ?", READY, REOPENING)
         for r in svc.db.all("SELECT id FROM records WHERE status = ?", NEW):
             svc.store.destroy(r["id"])
+        if not papers.can_shut_in():
+            log.warning("This kernel has no Landlock: papers are read by a process that could open other files.")
         svc.workers.start()
         yield
         svc.workers.stop()
