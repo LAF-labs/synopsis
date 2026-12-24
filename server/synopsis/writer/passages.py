@@ -57,8 +57,8 @@ def _points(raw: dict[str, Any], lines: Sequence[Line]) -> list[Item]:
     return points
 
 
-def find_passages(writer: Writer, lines: Sequence[Line], done: int = 0) -> Iterator[list[Passage]]:
-    """Cut a finished talk where the subject changes, part by part. `done`: parts that are not needed again."""
+def find_passages(writer: Writer, lines: Sequence[Line]) -> Iterator[tuple[list[Passage], int]]:
+    """Cut a finished talk where the subject changes, part by part, each with the number of its last line."""
     passages: dict[str, Any] = {"type": "array", "items": _PASSAGE}
     schema = {
         "type": "object",
@@ -66,7 +66,7 @@ def find_passages(writer: Writer, lines: Sequence[Line], done: int = 0) -> Itera
         "required": ["passages"],
         "properties": {"passages": passages},
     }
-    for part in split(lines, min(PART, writer.budget), overlap=0)[done:]:
+    for part in split(lines, min(PART, writer.budget), overlap=0):
         # Told how many, small models neither stop after the first nor put a heading over every line.
         some = min(6, max(1, round(len(part) / 6)))
         passages |= {"minItems": (some + 1) // 2, "maxItems": some}
@@ -83,7 +83,7 @@ def find_passages(writer: Writer, lines: Sequence[Line], done: int = 0) -> Itera
         mine = sorted({p.first: p for p in reversed(mine)}.values(), key=lambda p: p.first)
         if mine:
             mine[0].first = numbers[0]  # nothing is left without a heading
-        yield mine
+        yield mine, numbers[-1]
 
 
 def next_passage(writer: Writer, lines: Sequence[Line], before: str) -> tuple[bool, Passage] | None:

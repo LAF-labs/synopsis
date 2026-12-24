@@ -52,27 +52,28 @@ def between(svc, monkeypatch, kind: str, then) -> list[str]:
 def test_headings_give_way_to_a_note_and_go_on_after_it(boss, svc, record, monkeypatch):
     rid = done(boss, record["id"])["id"]
     monkeypatch.setattr(svc.writer, "budget", 60)  # several parts
-    asked = between(svc, monkeypatch, "headings", lambda: boss.post(f"/api/records/{rid}/write", json={}))
+    parts = len(split(transcript_lines(svc.store, rid)[0], 60, overlap=0))
+    asked = between(svc, monkeypatch, "headings", lambda: svc.workers.add(rid, "note"))
     svc.workers.add(rid, "passages")
     after = done(boss, rid)
-    parts = len(split(transcript_lines(svc.store, rid)[0], 60, overlap=0))
     assert parts > 2 and asked[:2] == ["headings", "note"]
     assert asked[-(parts - 1) :] == ["headings"] * (parts - 1) and asked.count("headings") == parts
-    assert len(after["passages"]) >= parts and not svc.workers._begun
+    begins = [p["start_ms"] for p in after["passages"]]
+    assert len(begins) >= parts and begins == sorted(set(begins)) and begins[0] == 0
 
 
-def test_headings_start_over_when_a_line_was_corrected_meanwhile(boss, svc, record, monkeypatch):
+def test_headings_that_are_done_are_saved_before_anything_else(boss, svc, record, monkeypatch):
+    """Also when the server stops halfway: the rest is all that is left to do."""
     rid = done(boss, record["id"])["id"]
+    svc.db.run("DELETE FROM passages WHERE record_id = ?", rid)
     monkeypatch.setattr(svc.writer, "budget", 60)
-
-    def correct():
-        boss.patch(f"/api/records/{rid}/utterances/{record['utterances'][0]['id']}", json={"text": "고친 말"})
-        boss.post(f"/api/records/{rid}/write", json={})
-
-    asked = between(svc, monkeypatch, "headings", correct)
+    seen = []
+    note = svc.workers.note
+    monkeypatch.setattr(svc.workers, "note", lambda *a: (seen.append(svc.store.passages(rid)), note(*a))[1])
+    between(svc, monkeypatch, "headings", lambda: svc.workers.add(rid, "note"))
     svc.workers.add(rid, "passages")
-    done(boss, rid)
-    assert asked.count("headings") == 1 + len(split(transcript_lines(svc.store, rid)[0], 60, overlap=0))
+    after = done(boss, rid)["passages"]
+    assert seen[0] and seen[0] == after[: len(seen[0])] and len(after) > len(seen[0])
 
 
 def test_a_translation_gives_way_too(boss, svc, monkeypatch):

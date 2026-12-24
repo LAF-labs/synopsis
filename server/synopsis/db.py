@@ -111,6 +111,8 @@ MIGRATIONS = [
     ALTER TABLE records ADD COLUMN joined_ms INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE records ADD COLUMN continued_at REAL NOT NULL DEFAULT 0;
     """,
+    # Headings and translations of a long talk give way to notes. Everything before done_ms is finished.
+    "ALTER TABLE jobs ADD COLUMN done_ms INTEGER NOT NULL DEFAULT 0",
 ]
 
 
