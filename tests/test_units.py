@@ -1,6 +1,7 @@
 import asyncio
 import itertools
 import json
+import re
 import socket
 
 import httpx
@@ -11,7 +12,7 @@ from synopsis.config import Config, local_time
 from synopsis.export import mask
 from synopsis.relay import open_way
 from synopsis.speech.asr import clean
-from synopsis.speech.diarize import FRAME_MS, join_alike, segments, speech_map
+from synopsis.speech.diarize import FRAME_MS, Pyannote, join_alike, segments, speech_map
 from synopsis.writer.llm import Writer, WriterError
 from synopsis.writer.notes import CHANGED, Line, _relevant, split, tidy, write_note
 
@@ -186,6 +187,20 @@ def test_an_answer_is_taken_word_by_word():
     assert writer_that(in_pieces).ask("", "", {}) == {"a": "예산"}
 
 
+def test_signs_of_life_are_not_an_answer():
+    beats = httpx.Response(200, headers={"content-type": "text/event-stream"}, text=": still here\n\n" * 3)
+    writer = writer_that(lambda _: beats)
+    writer._cfg = Config(llm_url="http://127.0.0.1:8080/v1", llm_timeout=-1)
+    with pytest.raises(WriterError, match="답하지 않습니다"):
+        writer.ask("", "", {})
+
+
+def test_an_odd_separator_within_an_answer():
+    line = json.dumps({"choices": [{"delta": {"content": '{"a": "b\u2028c"}'}}]}, ensure_ascii=False)
+    reply = httpx.Response(200, headers={"content-type": "text/event-stream"}, text=f"data: {line}\n\n")
+    assert writer_that(lambda _: reply).ask("", "", {}) == {"a": "b\u2028c"}
+
+
 def test_a_server_that_answers_all_at_once_will_do():
     answer = {"choices": [{"message": {"content": '<think>{</think>{"a": 1}'}}]}
     assert writer_that(lambda _: httpx.Response(200, json=answer)).ask("", "", {}) == {"a": 1}
@@ -212,7 +227,7 @@ class PartByPart:
     budget = 1500
 
     def __init__(self, parts, judged):
-        self.parts, self.judged, self.asked = iter(parts), judged, ""
+        self.parts, self.judged, self.asked = iter(parts), judged, []
 
     def ask(self, system, prompt, schema):
         fields = schema["properties"]
@@ -220,14 +235,15 @@ class PartByPart:
             return {"gist": "요약", "title": "제목"}
         if "decisions" in fields:
             return {"decisions": [{"text": text, "cites": cites} for text, cites in next(self.parts)]}
-        self.asked = prompt
-        return dict(zip(fields, self.judged, strict=True))
+        self.asked.append(prompt)
+        rows = re.findall(r"앞: (.*)\n    뒤: (.*)", prompt)
+        return dict(zip(fields, (self.judged(a, b) for a, b in rows), strict=True))
 
 
-def long_note(parts, judged=()):
-    lines = [Line(n, "화자 1", "가" * 90) for n in range(1, 26)]
+def long_note(parts, judged=lambda a, b: "다름", **more):
+    lines = [Line(n, "화자 1", "가" * 90) for n in range(1, 14 * len(parts) - 2 * (len(parts) - 1) - 4)]
     writer = PartByPart(parts, judged)
-    note = write_note(writer, [{"key": "decisions", "title": "결정", "guide": "", "shape": "list"}], lines)
+    note = write_note(writer, [{"key": "decisions", "title": "결정", "guide": "", "shape": "list"}], lines, **more)
     return [(i.text, i.cites, CHANGED in i.flags) for i in note.items], writer
 
 
@@ -247,13 +263,70 @@ def test_what_the_parts_share_is_written_once():
     assert long_note(parts)[0] == [("벨트를 모두 바꾸기로 함", [14, 15], False)]
 
 
+def test_a_corrected_date_is_not_taken_for_a_repeat():
+    parts = [[("출시일을 1월 12일로 정함", [14])], [("출시일을 1월 19일로 정함", [14, 20])]]
+    assert [text for text, *_ in long_note(parts)[0]] == ["출시일을 1월 12일로 정함", "출시일을 1월 19일로 정함"]
+
+
+def test_the_same_words_in_every_part_are_written_once():
+    parts = [[("금연", [2 + 12 * n])] for n in range(4)]
+    assert long_note(parts)[0] == [("금연", [2, 14, 26, 38], False)]
+
+
+def test_a_mark_follows_a_row_that_went():
+    parts = [
+        [("1월 12일에 출시하기로 함", [2])],
+        [("1월 12일에 출시함", [16])],
+        [("출시를 1월 19일로 미루기로 함", [30])],
+    ]
+
+    def judged(a, b):
+        return "바뀜" if "19" in b and "하기로" in a else "다름" if "19" in b else "같음"
+
+    assert [(text, mark) for text, _, mark in long_note(parts, judged)[0]] == [
+        ("1월 12일에 출시함", True),
+        ("출시를 1월 19일로 미루기로 함", False),
+    ]
+    # In a checked note a later row was not said later
+    assert not any(mark for *_, mark in long_note(parts, judged, from_note=True)[0])
+
+
+def test_many_likenesses_are_asked_about_in_pieces(monkeypatch):
+    rows = [f"{w} 창고를 옮기기로 함" for w in ("평택점", "수원점", "대구점", "부산점", "광주점", "제주점")]
+    parts = [[(r, [2]) for r in rows], [(r.replace("창고", "가게"), [20]) for r in rows]]
+    items, writer = long_note(parts, lambda a, b: "다름")
+    assert len(items) == 12
+    assert len(writer.asked) == 1
+    monkeypatch.setattr(PartByPart, "budget", 120)
+    monkeypatch.setattr("synopsis.writer.notes.split", lambda lines, *_: [lines[:14], lines[11:]])
+    items, writer = long_note(parts, lambda a, b: "다름")
+    assert len(items) == 12
+    assert len(writer.asked) > 1 and max(len(a) for a in writer.asked) < 700
+
+
 def test_a_repeat_goes_and_a_change_stays_with_a_mark():
     parts = [
         [("1월 12일에 출시하기로 함", [2]), ("벨트를 모두 바꾸기로 함", [3])],
         [("출시를 1월 19일로 미루기로 함", [20]), ("벨트를 전부 바꾸기로 함", [21])],
     ]
-    assert long_note(parts, ["바뀜", "같음"])[0] == [
+    assert long_note(parts, lambda a, b: "바뀜" if "출시" in a else "같음")[0] == [
         ("1월 12일에 출시하기로 함", [2], True),
         ("출시를 1월 19일로 미루기로 함", [20], False),
         ("벨트를 전부 바꾸기로 함", [3, 21], False),
     ]
+
+
+def test_speakers_are_told_apart_in_another_process(monkeypatch, tmp_path):
+    monkeypatch.setattr("synopsis.speech.diarize.model_path", lambda folder, name: folder / name)
+    child = tmp_path / "python"
+    monkeypatch.setattr("synopsis.speech.diarize.sys.executable", str(child))
+    diarizer, steps = Pyannote(Config(models_dir=tmp_path, threads=2)), []
+
+    child.write_text("#!/bin/sh\nwc -c > /dev/null\necho 0.5\necho '[[0, 900, 1]]'\n")
+    child.chmod(0o755)
+    assert diarizer.turns(np.zeros(500_000), 0, steps.append) == [(0, 900, 1)]
+    assert steps == [0.5]
+
+    child.write_text("#!/bin/sh\necho 0.5\nexit 1\n")
+    with pytest.raises(RuntimeError, match="화자를 구분하지 못했습니다"):
+        diarizer.turns(np.zeros(500_000), 0, steps.append)

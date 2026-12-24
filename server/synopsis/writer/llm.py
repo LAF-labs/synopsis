@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import time
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
@@ -78,14 +80,28 @@ class Writer:
             reply.raise_for_status()
             if "event-stream" not in reply.headers.get("content-type", ""):  # a server that answers all at once
                 return json.loads(reply.read())["choices"][0]["message"]["content"] or ""
-            said = []
-            for line in reply.iter_lines():
+            said, last = [], time.monotonic()
+            for line in _lines(reply):
                 data = line.removeprefix("data:").strip()
-                if not line.startswith("data:") or data == "[DONE]":
-                    continue
-                for choice in json.loads(data)["choices"]:  # a report on the use of tokens has none
-                    said.append(choice["delta"].get("content") or "")
+                words = ""
+                if line.startswith("data:") and data != "[DONE]":
+                    # A report on the use of tokens has no choices
+                    words = "".join(c["delta"].get("content") or "" for c in json.loads(data)["choices"])
+                if words:
+                    said.append(words)
+                    last = time.monotonic()
+                elif time.monotonic() - last > self._cfg.llm_timeout:  # only signs of life, and no words
+                    raise WriterError(SLOW)
             return "".join(said)
+
+
+def _lines(reply: httpx.Response) -> Iterator[str]:
+    """httpx would also split at separators that may stand within the text of an answer."""
+    rest = ""
+    for text in reply.iter_text():
+        *lines, rest = (rest + text).split("\n")
+        yield from lines
+    yield rest
 
 
 def _strip(content: str) -> str:

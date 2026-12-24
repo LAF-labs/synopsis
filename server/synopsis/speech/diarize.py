@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import logging
+import subprocess
+import sys
 from collections.abc import Callable
 from typing import Protocol
 
@@ -35,29 +39,51 @@ class Pyannote:
         self._cfg = cfg
 
     def turns(self, samples: np.ndarray, speakers: int, progress: Callable[[float], None]) -> list[Turn]:
-        import sherpa_onnx as so
+        """In a process of its own: the library would keep every other thread waiting, for minutes in a long talk."""
+        models = [str(model_path(self._cfg.models_dir, name)) for name in ("segmentation", "embedding")]
+        command = [sys.executable, "-m", __name__, *models, str(self._cfg.threads), str(speakers)]
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+            assert child.stdin and child.stdout
+            try:
+                with contextlib.suppress(BrokenPipeError):  # what went wrong shows below
+                    child.stdin.write(samples.astype(np.float32).data)
+                    child.stdin.close()
+                found = None
+                for line in child.stdout:
+                    said = json.loads(line)
+                    if isinstance(said, list):
+                        found = [(a, b, who) for a, b, who in said]
+                    else:
+                        progress(said)
+            finally:
+                child.kill()  # no harm when it is done
+        if found is None:
+            raise RuntimeError("화자를 구분하지 못했습니다. 메모리가 모자라지 않은지 확인해 주세요.")
+        return found
 
-        config = so.OfflineSpeakerDiarizationConfig(
-            segmentation=so.OfflineSpeakerSegmentationModelConfig(
-                pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(
-                    model=str(model_path(self._cfg.models_dir, "segmentation"))
-                ),
-                num_threads=self._cfg.threads,
-            ),
-            embedding=so.SpeakerEmbeddingExtractorConfig(
-                model=str(model_path(self._cfg.models_dir, "embedding")), num_threads=self._cfg.threads
-            ),
-            clustering=so.FastClusteringConfig(num_clusters=speakers or -1, threshold=0.6),
-            min_duration_on=0.2,
-            min_duration_off=0.4,
-        )
 
-        def step(done: int, total: int) -> int:
-            progress(done / max(1, total))
-            return 0
+def _separate(segmentation: str, embedding: str, threads: int, speakers: int) -> None:
+    """What the other process does: sound comes in, progress and then the turns go out."""
+    import sherpa_onnx as so
 
-        result = so.OfflineSpeakerDiarization(config).process(samples, callback=step)
-        return [(int(r.start * 1000), int(r.end * 1000), r.speaker) for r in result.sort_by_start_time()]
+    samples = np.frombuffer(sys.stdin.buffer.read(), np.float32)
+    config = so.OfflineSpeakerDiarizationConfig(
+        segmentation=so.OfflineSpeakerSegmentationModelConfig(
+            pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(model=segmentation), num_threads=threads
+        ),
+        embedding=so.SpeakerEmbeddingExtractorConfig(model=embedding, num_threads=threads),
+        clustering=so.FastClusteringConfig(num_clusters=speakers or -1, threshold=0.6),
+        min_duration_on=0.2,
+        min_duration_off=0.4,
+    )
+
+    def step(done: int, total: int) -> int:
+        print(done / max(1, total), flush=True)
+        return 0
+
+    result = so.OfflineSpeakerDiarization(config).process(samples, callback=step)
+    turns = [(int(r.start * 1000), int(r.end * 1000), r.speaker) for r in result.sort_by_start_time()]
+    print(json.dumps(turns), flush=True)
 
 
 class Nemotron:
@@ -296,3 +322,7 @@ def frame_energy(samples: np.ndarray) -> np.ndarray:
     whole = samples[: len(samples) // step * step].reshape(-1, step)
     power = np.sqrt((whole**2).mean(axis=1) + 1e-12)
     return np.convolve(power, np.ones(5) / 5, mode="same")
+
+
+if __name__ == "__main__":
+    _separate(sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
