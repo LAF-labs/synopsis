@@ -348,7 +348,7 @@ class Workers:
             raise AudioError("알아들을 수 있는 말이 없었습니다.")
 
         report = self._progress(rid, "save")
-        loud = noisy(sound[joined * RATE // 1000 :])
+        buried = noisy(sound[joined * RATE // 1000 :], [(a - joined, b - joined) for a, b in heard])
         self._save_sound(record, samples, joined)
         with store.db.write() as con:
             self._still(con, job)
@@ -375,7 +375,7 @@ class Workers:
             con.execute(
                 "UPDATE records SET audio = 'kept', stale = 0, gist = iif(?, gist, ''),"
                 " continued_at = iif(?, ?, continued_at), noisy = iif(?, max(noisy, ?), ?), joined_ms = 0 WHERE id = ?",
-                (joined, joined, now(), joined, loud, loud, rid),
+                (joined, joined, now(), joined, buried, buried, rid),
             )
             # Papers made before the talk went on stay until a person asks for them again
             sheets = [] if joined else store.db.all("SELECT id FROM sheets WHERE record_id = ?", rid)

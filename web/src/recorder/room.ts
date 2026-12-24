@@ -2,7 +2,8 @@ const STEP = 800; // 50 ms
 const KEPT = 600; // 30 seconds
 const ENOUGH = 100; // 5 seconds
 const MARGIN = 22; // dB between voices and the room, as in server/synopsis/audio.py
-const HEARD = -40; // dB: below this nobody speaks, and a quiet room is no trouble
+const HEARD = -40; // dB: below this nobody speaks
+const RISES = 6; // dB: a fan alone hardly rises and falls, so nobody has spoken yet
 
 /** Tells while people record whether voices hardly stand out from the noise around them. */
 export class Room {
@@ -19,8 +20,8 @@ export class Room {
     if (this.loud.length >= ENOUGH) {
       const sorted = [...this.loud].sort((a, b) => a - b);
       const [low, high] = [0.1, 0.95].map((p) => sorted[Math.floor(p * (sorted.length - 1))] as number) as [number, number];
-      // Once said, it takes a clear change to take it back
-      this.noisy = high > HEARD && high - low < MARGIN + (this.noisy ? 3 : 0);
+      // What was told stays while nobody speaks, and it takes a clear change to take it back
+      if (high > HEARD && high - low > RISES) this.noisy = high - low < MARGIN + (this.noisy ? 3 : 0);
     }
     return this.noisy;
   }

@@ -6,7 +6,7 @@ import os
 import subprocess
 import tempfile
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 
 import numpy as np
@@ -130,14 +130,19 @@ def to_float(samples: np.ndarray) -> np.ndarray:
     return samples.astype(np.float32) / 32768.0
 
 
-def noisy(sound: np.ndarray) -> bool:
-    """Whether voices hardly stand out from the room: the loudest moments against the quietest, in decibels.
+def noisy(sound: np.ndarray, heard: Sequence[tuple[int, int]]) -> bool:
+    """Whether voices hardly stand out from the room for most of the time that people talk (`heard`, in ms).
 
-    Measured with noise mixed into sentences read across a room: below this, one letter in six and more came out
-    wrong instead of one in fourteen. web/src/recorder/room.ts does the same while people record."""
-    step = RATE // 20
-    loud = np.sqrt((sound[: len(sound) // step * step].reshape(-1, step) ** 2).mean(axis=1))
-    if len(loud) < 100:  # five seconds
-        return False
-    low, high = np.percentile(np.maximum(loud, 1 / 32768), [10, 95])
-    return bool(20 * np.log10(high / low) < MARGIN)
+    In each half minute the loudest moments are held against the quietest. Measured with noise mixed into sentences
+    read across a room: below MARGIN one letter in six and more came out wrong instead of one in fourteen.
+    web/src/recorder/room.ts does the same while people record."""
+    step, window = RATE // 20, 600
+    frames = sound[: len(sound) // step * step].reshape(-1, step)
+    loud = 20 * np.log10(np.maximum(np.sqrt((frames**2).mean(axis=1)), 1 / 32768))
+    talk = np.zeros(len(loud), bool)
+    for start, end in heard:
+        talk[max(0, start) // 50 : max(0, end) // 50] = True
+    # A stretch with little talk in it tells the room, but not the voices
+    told = [slice(i, i + window) for i in range(0, len(loud), window) if talk[i : i + window].sum() >= 100]
+    buried = [np.subtract(*np.percentile(loud[part], [95, 10])) < MARGIN for part in told]
+    return bool(sum(buried) * 2 > len(told))

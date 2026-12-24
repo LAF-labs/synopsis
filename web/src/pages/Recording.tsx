@@ -259,7 +259,7 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
         )}
         {noisy && !silent && state === "on" && (
           <p className="notice" style={{ width: "100%" }}>
-            주변 소리가 커서 잘못 받아쓸 수 있습니다. 마이크를 말하는 사람 가까이 옮겨 주세요.
+            말소리가 주변 소리에 묻혀 잘못 받아쓸 수 있습니다. 마이크를 말하는 사람 가까이 옮겨 주세요.
           </p>
         )}
         {!captions && going && (

@@ -174,7 +174,7 @@ export function PreparePage({ templateId }: { templateId: string }) {
                   평소처럼 몇 마디 말해 보세요. 말할 때만 막대가 절반쯤 차면 알맞습니다. 거의 움직이지 않으면 마이크를 가까이 두세요.
                 </p>
                 <div role="status">
-                  {mic.noisy && <p className="notice">주변 소리가 커서 잘못 받아쓸 수 있습니다. 마이크를 말하는 사람 가까이 두거나 조용한 곳으로 옮겨 주세요.</p>}
+                  {mic.noisy && <p className="notice">말소리가 주변 소리에 묻혀 잘못 받아쓸 수 있습니다. 마이크를 말하는 사람 가까이 두거나 조용한 곳으로 옮겨 주세요.</p>}
                 </div>
               </>
             )}

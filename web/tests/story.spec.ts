@@ -124,13 +124,13 @@ test("a loud room is told before and while recording", async ({ page }) => {
   await signIn(page);
   await page.getByRole("link", { name: /^회의/ }).click();
   await page.getByRole("button", { name: "소리 확인" }).click();
-  await expect(page.getByText("주변 소리가 커서 잘못 받아쓸 수 있습니다.")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("말소리가 주변 소리에 묻혀 잘못 받아쓸 수 있습니다.")).toBeVisible({ timeout: 10_000 });
   await page.getByText("참석한 사람 모두에게").click();
   await page.getByRole("button", { name: "녹음 시작" }).click();
-  await expect(page.getByText("주변 소리가 커서 잘못 받아쓸 수 있습니다.")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("말소리가 주변 소리에 묻혀 잘못 받아쓸 수 있습니다.")).toBeVisible({ timeout: 10_000 });
   await page.getByRole("button", { name: "녹음 끝내기" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "녹음 끝내기" }).click();
-  await expect(page.getByText("주변 소리가 커서 잘못 받아쓴 말이 많을 수 있습니다.")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("말소리가 주변 소리에 묻혀 잘못 받아쓴 말이 많을 수 있습니다.")).toBeVisible({ timeout: 20_000 });
 });
 
 test("a lost connection loses no sound", async ({ page }) => {
@@ -339,7 +339,7 @@ test("a folder gathers talks and answers across them", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "1월 출시" })).toBeVisible();
   await expect(page.getByText("이 폴더는 비어 있습니다.")).toBeVisible();
   await page.getByRole("link", { name: "모든 기록" }).click();
-  await page.locator("a.entry").first().click();
+  await page.locator("a.entry", { hasText: "면담" }).first().click();
   await page.getByRole("button", { name: "더 보기" }).click();
   await page.getByRole("button", { name: /폴더/ }).click();
   await page.getByLabel("1월 출시").click();

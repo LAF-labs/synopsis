@@ -167,12 +167,21 @@ def test_the_relay_opens_only_to_private_servers():
 
 def test_a_loud_room_is_told_from_a_quiet_one():
     chance = np.random.default_rng(1)
-    voice = np.repeat(np.tile([1.0, 1.0, 1.0, 0.0], 10), RATE // 2) * 0.1 * np.sin(np.arange(20 * RATE) * 0.1)
 
-    def room(noise):
+    def talk(seconds):
+        beat = np.resize(np.repeat([1.0, 1.0, 1.0, 0.0], RATE // 2), seconds * RATE)
+        return beat * 0.1 * np.sin(np.arange(seconds * RATE) * 0.1)
+
+    def room(voice, noise):
         return (voice + chance.normal(0, noise, len(voice))).astype(np.float32)
 
-    assert not noisy(room(0.002)) and noisy(room(0.02))
-    assert not noisy(room(0.0002) * 0.05)  # a quiet recording is not a loud room
-    assert not noisy(voice.astype(np.float32))  # nor is one with the microphone off between the sentences
-    assert not noisy(room(0.02)[: 3 * RATE])  # too short to tell
+    voice, all_along = talk(60), [(0, 60_000)]
+    assert not noisy(room(voice, 0.002), all_along) and noisy(room(voice, 0.02), all_along)
+    assert not noisy(room(voice, 0.0002) * 0.05, all_along)  # a quiet recording
+    assert not noisy(voice.astype(np.float32), all_along)  # the microphone was off between the sentences
+    assert not noisy(room(voice, 0.02), [(0, 3000)])  # too little to tell
+    # Two minutes of talk in ten of a quiet room
+    assert not noisy(room(np.concatenate([talk(120), np.zeros(480 * RATE)]), 0.001), [(0, 120_000)])
+    # The first minute without any sound, then a loud room
+    late = np.concatenate([np.zeros(60 * RATE, np.float32), room(talk(120), 0.02)])
+    assert noisy(late, [(60_000, 180_000)])
