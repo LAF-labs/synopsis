@@ -117,7 +117,7 @@ export function Player({ record, lit, audio, position, onSeek }: Props) {
       {kept && (
         <audio
           ref={audio}
-          src={`/api/records/${record.id}/audio`}
+          src={`/api/records/${record.id}/audio?ms=${record.joined_ms || record.duration_ms}`} // another file once more was recorded
           preload="metadata"
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}

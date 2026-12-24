@@ -147,7 +147,9 @@ test("upload, correct, approve, ask and take out @phone", async ({ page }) => {
   await page.getByRole("dialog").getByRole("button", { name: "저장" }).click();
   await expect(page.locator(".line .who").first()).toContainText("박의사");
 
-  const first = page.locator(".line").first();
+  // Not the line whose numbers are in doubt, which has a second button of that name
+  const id = await page.locator(".line").filter({ hasText: "박의사", hasNotText: "만 구천" }).first().getAttribute("id");
+  const first = page.locator(`#${id}`);
   await first.locator(".words").hover();
   await first.getByRole("button", { name: "고치기" }).click();
   await page.getByLabel("받아쓴 말").last().fill("안녕하세요 어디가 불편하세요");
@@ -179,6 +181,37 @@ test("upload, correct, approve, ask and take out @phone", async ({ page }) => {
   await page.getByRole("button", { name: "더 보기" }).click();
   await page.getByRole("button", { name: "휴지통에 넣기" }).click();
   await page.getByRole("button", { name: "되돌리기" }).click();
+  await expect(page.locator(".item").first()).toBeVisible();
+});
+
+test("a finished record goes on, and what was corrected stays @phone", async ({ page }) => {
+  await signIn(page);
+  await uploadTalk(page);
+  const id = new URL(page.url()).pathname.split("/").pop();
+  const read = async () => (await page.request.get(`/api/records/${id}`)).json();
+  await expect.poll(async () => (await read()).status).toBe("ready");
+  const before = await read();
+  await page.request.patch(`/api/records/${id}/utterances/${before.utterances[0].id}`, {
+    data: { text: "고친 첫마디" },
+    headers: { origin: new URL(page.url()).origin },
+  });
+  await page.getByRole("button", { name: "더 보기" }).click();
+  await page.getByRole("button", { name: "이어서 녹음하기" }).click();
+  const dialog = page.getByRole("dialog", { name: "이어서 녹음하기" });
+  await dialog.getByRole("button", { name: "녹음 시작" }).click();
+  await expect(dialog.getByText("녹음한다고 알린 뒤")).toBeVisible();
+  await dialog.getByText("참석한 사람 모두에게").click();
+  await dialog.getByRole("button", { name: "녹음 시작" }).click();
+  await expect(page.getByText("녹음 중", { exact: true })).toBeVisible();
+  await expect(page.getByText("고친 첫마디")).toBeVisible();
+  await expect(page.locator(".talk .line")).not.toHaveCount(before.utterances.length, { timeout: 15_000 });
+  await page.getByRole("button", { name: "녹음 끝내기" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "녹음 끝내기" }).click();
+  await expect.poll(async () => (await read()).status, { timeout: 30_000 }).toBe("ready");
+  const after = await read();
+  expect(after.utterances[0].text).toBe("고친 첫마디");
+  expect(after.utterances.length).toBeGreaterThan(before.utterances.length);
+  expect(after.duration_ms).toBeGreaterThan(before.duration_ms);
   await expect(page.locator(".item").first()).toBeVisible();
 });
 

@@ -96,6 +96,11 @@ class Finish(BaseModel):
     bytes: int | None = None
 
 
+class Continue(BaseModel):
+    consent: Consent = Consent()
+    speakers: int = Field(0, ge=0, le=8)
+
+
 class NewSheet(BaseModel):
     template_id: str
 
@@ -133,6 +138,18 @@ def _settled(record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
+def _told(svc: Services, consent: Consent) -> None:
+    if svc.store.settings()["consent_required"] and not consent.told:
+        raise HTTPException(422, "참석자에게 녹음한다고 알렸는지 확인해 주세요.")
+
+
+def _written(svc: Services, record: dict[str, Any], utterance_id: int) -> None:
+    """What was written along in a new part is replaced once that part is written down, corrections and all."""
+    start = svc.db.value("SELECT start_ms FROM utterances WHERE id = ? AND record_id = ?", utterance_id, record["id"])
+    if record["joined_ms"] and start is not None and start >= record["joined_ms"]:
+        raise HTTPException(409, "이 부분은 아직 다 받아쓰지 못했습니다. ‘다시 시도’를 누른 뒤에 고쳐 주세요.")
+
+
 def _once(svc: Services, log: Log, user: User, action: str, record_id: str) -> None:
     """Log reading and listening once per ten minutes instead of for every request."""
     seen = svc.db.value(
@@ -168,8 +185,7 @@ def ask_many(body: AskMany, user: Me, svc: Svc, log: Log) -> dict:
 
 @router.post("")
 def create(body: NewRecord, user: Me, svc: Svc, log: Log) -> dict:
-    if svc.store.settings()["consent_required"] and not body.consent.told:
-        raise HTTPException(422, "참석자에게 녹음한다고 알렸는지 확인해 주세요.")
+    _told(svc, body.consent)
     if body.other_language and body.other_language not in LANGUAGES:
         raise HTTPException(422, "번역할 수 없는 말입니다.")
     if body.folder_id:
@@ -259,6 +275,22 @@ async def upload(record_id: str, request: Request, user: Me, svc: Svc) -> dict:
         svc.store.destroy(record_id)
         raise
     svc.workers.add(record_id, "speech")
+    return {"ok": True}
+
+
+@router.post("/{record_id}/continue")
+def go_on(record_id: str, body: Continue, request: Request, user: Me, svc: Svc, log: Log) -> dict:
+    """Record more behind a finished talk. What people corrected in it stays."""
+    record = svc.store.access(record_id, user, "own")
+    _told(svc, body.consent)
+    consent = json.loads(record["consent"])
+    consent["again"] = [*consent.get("again", []), body.consent.model_dump() | {"by": user["name"], "at": now()}]
+    request.app.state.live.close(record_id)  # an earlier sitting that nobody ended
+    try:
+        svc.store.reopen(record, consent=dumps(consent), speakers_hint=body.speakers)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    log(user, "record_edit", record_id, "이어서 녹음")
     return {"ok": True}
 
 
@@ -354,7 +386,9 @@ def listen_again(record_id: str, user: Me, svc: Svc, log: Log) -> dict:
 @router.post("/{record_id}/write")
 def write_again(record_id: str, body: Again, user: Me, svc: Svc, log: Log) -> dict:
     """The note again, after corrections or with another form."""
-    _settled(svc.store.access(record_id, user, "edit"))
+    record = _settled(svc.store.access(record_id, user, "edit"))
+    if record["joined_ms"]:  # it would pass for finished, and the new part exists only as sound
+        raise HTTPException(409, "이어서 녹음한 부분을 먼저 받아써야 합니다. ‘다시 시도’를 눌러 주세요.")
     if not svc.db.value("SELECT 1 FROM utterances WHERE record_id = ?", record_id):
         raise HTTPException(409, "정리할 원문이 없습니다.")
     if body.template_id:
@@ -373,6 +407,7 @@ def write_again(record_id: str, body: Again, user: Me, svc: Svc, log: Log) -> di
 @router.patch("/{record_id}/utterances/{utterance_id}")
 def change_utterance(record_id: str, utterance_id: int, body: UtteranceChange, user: Me, svc: Svc, log: Log) -> dict:
     record = _settled(svc.store.access(record_id, user, "edit"))
+    _written(svc, record, utterance_id)
     changes = body.model_dump(exclude_none=True)
     if changes.pop("settled", False):
         svc.store.settle_doubt(record_id, utterance_id)
@@ -389,6 +424,7 @@ def change_utterance(record_id: str, utterance_id: int, body: UtteranceChange, u
 @router.post("/{record_id}/utterances/{utterance_id}/split")
 def split_utterance(record_id: str, utterance_id: int, body: Split, user: Me, svc: Svc, log: Log) -> dict:
     record = _settled(svc.store.access(record_id, user, "edit"))
+    _written(svc, record, utterance_id)
     try:
         new = svc.store.split_utterance(record_id, utterance_id, body.at, user["id"])
     except ValueError as e:

@@ -11,12 +11,13 @@ from typing import Any
 
 import numpy as np
 
-from .audio import BYTES_PER_MS
+from .audio import BYTES_PER_MS, WHOLE_MS, decode
 from .config import Config
 from .db import Database, dumps, new_id, now
 from .vault import SealedFile, Vault
 from .writer.check import heard_apart, misheard, numbers
 
+REOPENING = "reopen"  # the step while a finished record is made ready to be continued
 NEW, RECORDING, PAUSED, WORKING, READY, FAILED = "new", "recording", "paused", "working", "ready", "failed"
 
 # What a person may do with a record. `note`: read what was written, but not the words, the voices or the sound.
@@ -464,10 +465,52 @@ class Store:
         with self.sealed(record, "live") as f:
             return f.size // BYTES_PER_MS
 
+    def reopen(self, record: dict[str, Any], **values: Any) -> None:
+        """Let a finished record be continued. The recording goes on behind the sound that is already there."""
+        rid = record["id"]
+        with self.db.write() as con:  # taking the sound apart takes a while: meanwhile nothing else may start
+            claimed = con.execute(
+                "UPDATE records SET status = ?, step = ? WHERE id = ? AND status = ? AND audio = 'kept'"
+                " AND joined_ms = 0 AND deleted_at IS NULL",
+                (WORKING, REOPENING, rid, READY),
+            )
+        if not claimed.rowcount:
+            raise ValueError("음성이 남아 있고 받아쓰기가 끝난 기록만 이어서 녹음할 수 있습니다.")
+        try:
+            joined_ms = self._unpack(record)
+            with self.db.write() as con:
+                # Papers that were still being written are not, and say so. The rest is written again at the end.
+                con.execute(
+                    "UPDATE sheets SET stale = 1 WHERE id IN (SELECT sheet FROM jobs WHERE record_id = ?)", (rid,)
+                )
+                con.execute("DELETE FROM jobs WHERE record_id = ?", (rid,))
+                con.execute("UPDATE records SET stale = 1 WHERE id = ? AND error != ''", (rid,))
+                self.touch(rid, status=PAUSED, step="", error="", joined_ms=joined_ms, **values)
+        except BaseException:
+            self.drop_file(rid, "live.new")
+            self.drop_file(rid, "live")
+            self.touch(rid, status=READY, step="")
+            raise
+
+    def _unpack(self, record: dict[str, Any]) -> int:
+        """The sound of a finished record as samples again, to record behind. Returns its length in ms."""
+        rid = record["id"]
+        with self.sealed(record, "play") as f:
+            sound = decode(f.read())
+        joined_ms = len(sound) * 2 // BYTES_PER_MS // WHOLE_MS * WHOLE_MS
+        data = sound.tobytes()[: joined_ms * BYTES_PER_MS]
+        self.drop_file(rid, "live.new")
+        with self.sealed(record, "live.new", create=True) as f:
+            for start in range(0, len(data), 1 << 20):
+                f.append(data[start : start + (1 << 20)])
+            f.sync()
+        self._path(rid, "live.new").rename(self._path(rid, "live"))
+        return joined_ms
+
     def drop_audio(self, record_id: str) -> None:
-        for name in ("live", "upload", "play", "play.new"):
+        for name in ("live", "live.new", "upload", "play", "play.new"):
             self.drop_file(record_id, name)
-        self.touch(record_id, audio="deleted")
+        self.touch(record_id, audio="deleted", joined_ms=0)
 
     def destroy(self, record_id: str) -> None:
         """Delete for good. The record's key goes with its row, and without it the files say nothing."""

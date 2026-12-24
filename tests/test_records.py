@@ -7,11 +7,14 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
+import pytest
 from conftest import settle, start, tone, wav
 from docx import Document
 from synopsis.cli import backup
 from synopsis.records import _settled, _split_other, correct
 from synopsis.speech.asr import clean
+from synopsis.speech.diarize import go_on_from
 from synopsis.work import transcript_lines
 from synopsis.writer.llm import WriterError
 from synopsis.writer.notes import Line, guess_roles
@@ -185,6 +188,162 @@ def test_live_recording_resumes_without_gaps_or_repeats(boss, svc):
     assert record["title"] == "진료"
     assert any("가격이 중요함" in p for p in svc.writer.prompts)
     assert not (svc.cfg.data_dir / "audio" / rid / "live").exists()
+
+
+def go_on(client, rid: str, sound: bytes) -> dict:
+    assert client.post(f"/api/records/{rid}/continue", json={"consent": {"told": True}}).status_code == 200
+    with client.websocket_connect(f"/api/records/{rid}/live") as ws:
+        at = ws.receive_json()["bytes"]
+        ws.send_bytes(struct.pack("<Q", at) + sound)
+        while ws.receive_json()["type"] != "saved":
+            pass
+    assert client.post(f"/api/records/{rid}/finish", json={"bytes": at + len(sound)}).status_code == 200
+    return settle(client, rid)
+
+
+def test_a_finished_record_goes_on(boss, svc, record):
+    rid, first = record["id"], record["utterances"][0]
+    boss.patch(f"/api/records/{rid}/utterances/{first['id']}", json={"text": "고친 말"})
+    boss.patch(f"/api/records/{rid}/speakers/1", json={"name": "박팀장"})
+    boss.post(f"/api/records/{rid}/items", json={"section": "decisions", "text": "직접 쓴 줄"})
+    boss.post(f"/api/records/{rid}/ask", json={"question": "언제 출시하나요?"})
+    boss.post(f"/api/records/{rid}/sheets", json={"template_id": "brief"})
+    old = {u["id"] for u in record["utterances"]}
+    size = len(boss.get(f"/api/records/{rid}/audio").content)
+    engine = svc.desk._engine.count
+    after = go_on(boss, rid, tone(8).tobytes())
+    assert after["status"] == "ready" and after["joined_ms"] == 0 and after["error"] == ""
+    assert after["utterances"][0]["text"] == "고친 말"
+    assert old < {u["id"] for u in after["utterances"]}  # the same lines, and more
+    added = [u for u in after["utterances"] if u["id"] not in old]
+    assert min(u["start_ms"] for u in added) >= 14_900 and max(u["end_ms"] for u in added) <= after["duration_ms"] + 20
+    assert 22_800 <= after["duration_ms"] <= 23_200
+    assert [s["name"] for s in after["speakers"]] == ["", "박팀장"]  # the same two voices
+    assert {u["speaker"] for u in added} == {0, 1}
+    assert svc.desk._engine.count - engine <= 9  # the old part is not heard again: 4 lines live, then the new part
+    assert "직접 쓴 줄" in [i["text"] for i in after["items"]]
+    assert after["questions"][0]["answer"][0]["cites"] == [record["utterances"][2]["id"]]
+    assert after["sheets"][0]["stale"] == 1
+    assert len(after["consent"]["again"]) == 1
+    assert len(boss.get(f"/api/records/{rid}/audio").content) > size * 1.4
+    assert not (svc.cfg.data_dir / "audio" / rid / "live").exists()
+    again = go_on(boss, rid, tone(5).tobytes())  # and once more
+    assert {u["id"] for u in after["utterances"]} < {u["id"] for u in again["utterances"]}
+    assert again["duration_ms"] > after["duration_ms"] + 4800
+
+
+def test_going_on_without_a_word_changes_nothing(boss, svc, record, monkeypatch):
+    rid = record["id"]
+    heard = lambda r: [(u["id"], u["text"]) for u in r["utterances"]]  # noqa: E731
+    assert boss.post(f"/api/records/{rid}/continue", json={}).status_code == 422  # people are told again
+    assert boss.post(f"/api/records/{rid}/continue", json={"consent": {"told": True}}).status_code == 200
+    assert boss.post(f"/api/records/{rid}/continue", json={"consent": {"told": True}}).status_code == 409
+    assert boss.post(f"/api/records/{rid}/finish", json={}).status_code == 200  # changed their mind
+    after = settle(boss, rid)
+    assert after["status"] == "ready" and heard(after) == heard(record) and after["items"]
+    monkeypatch.setattr("synopsis.work.voiced", lambda *_: [(0, 15_000 - 200)])
+    silent = go_on(boss, rid, bytes(32 * 4000))
+    assert silent["status"] == "ready" and heard(silent) == heard(record) and silent["items"]
+    assert silent["duration_ms"] > 18_800  # but the sound is there
+
+
+def test_a_new_part_that_fails_leaves_the_rest(boss, svc, record, monkeypatch):
+    rid = record["id"]
+    with monkeypatch.context() as broken:
+
+        def fails(cfg):
+            raise RuntimeError("모델 없음")
+
+        broken.setattr("synopsis.work.make_diarizer", fails)
+        after = go_on(boss, rid, tone(6).tobytes())
+    assert after["status"] == "failed" and after["error"] == "모델 없음"
+    assert {u["id"] for u in record["utterances"]} <= {u["id"] for u in after["utterances"]}
+    assert after["items"] and after["joined_ms"]
+    told = {"consent": {"told": True}}  # the new part exists only as sound: nothing may pass over it
+    assert boss.post(f"/api/records/{rid}/write", json={}).status_code == 409
+    assert boss.post(f"/api/records/{rid}/continue", json=told).status_code == 409
+    caption, old = after["utterances"][-1]["id"], record["utterances"][0]["id"]
+    assert boss.patch(f"/api/records/{rid}/utterances/{caption}", json={"text": "고침"}).status_code == 409
+    assert boss.patch(f"/api/records/{rid}/utterances/{old}", json={"hidden": True}).status_code == 200
+    boss.post(f"/api/records/{rid}/transcribe", json={})
+    done = settle(boss, rid)
+    assert done["status"] == "ready" and done["joined_ms"] == 0
+    assert [u["id"] for u in done["utterances"]][: len(record["utterances"])] == [u["id"] for u in record["utterances"]]
+
+
+def test_only_the_owner_goes_on_and_only_with_the_sound(boss, join, record):
+    rid = record["id"]
+    other = join("lee", "이과장")
+    boss.put(f"/api/records/{rid}/shares", json={"user_id": other.user_id, "access": "edit"})
+    told = {"consent": {"told": True}}
+    assert other.post(f"/api/records/{rid}/continue", json=told).status_code == 403
+    boss.delete(f"/api/records/{rid}/audio")
+    assert boss.post(f"/api/records/{rid}/continue", json=told).status_code == 409
+
+
+def test_known_voices_keep_their_place():
+    floor = np.array([5] * 50 + [2] * 50 + [5] * 50 + [7] * 50, np.int16)
+    assert go_on_from(floor, [(0, 980, 1), (1000, 1980, 0)]) == {5: 1, 2: 0}
+    assert go_on_from(floor, [(0, 980, 1), (1000, 1980, 0), (2900, 3200, 0)]) == {5: 1, 2: 0}  # a stranger's blip
+
+
+def test_a_restart_after_the_new_part_was_saved(boss, svc, record, monkeypatch):
+    rid, seen = record["id"], []
+    hand_on = svc.workers._hand_on
+
+    def watch(con, job, *rest):
+        hand_on(con, job, *rest)
+        left = con.execute("SELECT kind FROM jobs WHERE record_id = ?", (rid,)).fetchall()
+        seen.append({r["kind"] for r in left})
+
+    monkeypatch.setattr(svc.workers, "_hand_on", watch)
+    go_on(boss, rid, tone(6).tobytes())
+    assert seen == [{"listen", "note", "passages"}]  # saved together: the speech job cannot run twice
+
+
+def test_a_continued_record_left_open_keeps_its_note(boss, svc, record):
+    rid = record["id"]
+    boss.post(f"/api/records/{rid}/continue", json={"consent": {"told": True}})
+    svc.store.save_settings({"audio_days": 30, "record_days": 60})
+    svc.db.run("UPDATE records SET created_at = 0 WHERE id = ?", rid)
+    svc.workers.sweep()
+    assert boss.get(f"/api/records/{rid}").json()["status"] == "paused"  # someone may be about to go on
+    svc.db.run("UPDATE records SET updated_at = 0 WHERE id = ?", rid)
+    svc.workers.sweep()
+    after = settle(boss, rid)
+    assert after["status"] == "ready" and after["items"]
+    svc.workers.sweep()
+    assert boss.get(f"/api/records/{rid}").status_code == 404  # nothing was added, so its time is over
+
+
+def test_a_new_part_starts_the_storage_period_again(boss, svc, record):
+    rid = record["id"]
+    svc.store.save_settings({"audio_days": 30, "record_days": 60})
+    go_on(boss, rid, tone(6).tobytes())
+    svc.db.run("UPDATE records SET created_at = 0 WHERE id = ?", rid)
+    svc.workers.sweep()
+    assert boss.get(f"/api/records/{rid}").json()["audio"] == "kept"
+    svc.db.run("UPDATE records SET continued_at = 1 WHERE id = ?", rid)
+    svc.workers.sweep()
+    assert boss.get(f"/api/records/{rid}").status_code == 404
+
+
+def test_going_on_when_the_disk_is_full(boss, svc, record, monkeypatch):
+    rid = record["id"]
+    with monkeypatch.context() as full, pytest.raises(OSError):
+        full.setattr(svc.store, "_unpack", lambda _: (_ for _ in ()).throw(OSError("full")))
+        boss.post(f"/api/records/{rid}/continue", json={"consent": {"told": True}})
+    assert boss.get(f"/api/records/{rid}").json()["status"] == "ready"
+
+
+def test_a_note_that_had_failed_is_tried_again(boss, svc):
+    svc.writer.down = True
+    record = upload(boss)
+    assert record["error"] and not record["items"]
+    svc.writer.down = False
+    boss.post(f"/api/records/{record['id']}/continue", json={"consent": {"told": True}})
+    boss.post(f"/api/records/{record['id']}/finish", json={})
+    assert settle(boss, record["id"])["items"]
 
 
 def test_trash_restore_and_forever(boss, svc, record):

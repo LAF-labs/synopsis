@@ -10,7 +10,7 @@ import type { Reading } from "../parts/Passage";
 import { NoteSheet } from "../record/NoteSheet";
 import { Player } from "../record/Player";
 import { TalkSheet } from "../record/TalkSheet";
-import { AgainDialog, ExportDialog, FolderDialog, PaperDialog, ReplaceDialog, RewriteDialog, ShareDialog } from "../record/dialogs";
+import { AgainDialog, ContinueDialog, ExportDialog, FolderDialog, PaperDialog, ReplaceDialog, RewriteDialog, ShareDialog } from "../record/dialogs";
 import { Link, go } from "../router";
 import type { RecordData, Utterance } from "../types";
 import { RecordingPage } from "./Recording";
@@ -33,7 +33,7 @@ export function RecordPage({ id }: { id: string }) {
     };
   }, [record?.title, record]);
 
-  if (record && record.access === "own" && ["recording", "paused", "new"].includes(record.status) && record.audio === "none")
+  if (record && record.access === "own" && ["recording", "paused", "new"].includes(record.status) && record.audio !== "deleted")
     return <RecordingPage record={record} onDone={load} />;
   return (
     <>
@@ -175,7 +175,7 @@ function under(all: Utterance[], ms: number): number {
   return all[low - 1]?.id ?? -1;
 }
 
-type Window = "" | "export" | "share" | "folder" | "paper" | "rewrite" | "again" | "replace" | "audio";
+type Window = "" | "export" | "share" | "folder" | "paper" | "rewrite" | "again" | "continue" | "replace" | "audio";
 
 function Opened({ record, load }: { record: RecordData; load: () => Promise<void> }) {
   const { user } = useHere();
@@ -192,7 +192,7 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
   const now = useProgress(record, load);
   const own = record.access === "own";
   const words = record.access !== "note"; // or only what was written about them
-  const locked = record.access === "view" || !words || record.status === "working";
+  const locked = record.access === "view" || !words || !["ready", "failed"].includes(record.status);
   const base = `/records/${record.id}`;
 
   const act = async (work: Promise<unknown>, done?: string) => {
@@ -306,10 +306,11 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
             </button>
           )}
           <Menu label={<Icon name="more" />} name="더 보기">
+            {own && record.status === "ready" && record.audio === "kept" && menu("이어서 녹음하기", "continue")}
             {own && menu("폴더에 넣기", "folder")}
             {!locked && menu("낱말 한꺼번에 바꾸기", "replace")}
-            {!locked && menu("다시 정리하거나 양식 바꾸기", "rewrite")}
-            {own && !locked && record.audio === "kept" && menu("다시 받아쓰기", "again")}
+            {!locked && !record.joined_ms && menu("다시 정리하거나 양식 바꾸기", "rewrite")}
+            {own && !locked && !record.joined_ms && record.audio === "kept" && menu("다시 받아쓰기", "again")}
             <button type="button" onClick={() => window.print()}>
               인쇄
             </button>
@@ -337,6 +338,21 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
         </div>
       </div>
       <div className="notices">
+        {(record.status === "recording" || record.status === "paused") && (
+          <div className="notice">
+            <p>{record.owner_name}님이 이어서 녹음하고 있습니다. 끝나면 여기에 더해집니다.</p>
+          </div>
+        )}
+        {record.status === "failed" && (
+          <div className="notice bad">
+            <p>{record.joined_ms ? "이어서 녹음한 부분을 받아쓰지 못했습니다." : "다시 받아쓰지 못했습니다."} {record.error}</p>
+            {own && record.audio === "kept" && (
+              <button type="button" className="btn small" onClick={() => (record.joined_ms ? act(api.post(`${base}/transcribe`, {})) : setOpen("again"))}>
+                다시 시도
+              </button>
+            )}
+          </div>
+        )}
         {record.error && record.status === "ready" && (
           <div className="notice bad">
             <p>정리를 만들지 못했습니다. {record.error}</p>
@@ -431,6 +447,7 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
       {open === "share" && <ShareDialog record={record} onClose={close} />}
       {open === "rewrite" && <RewriteDialog {...{ record, act }} onClose={close} />}
       {open === "again" && <AgainDialog {...{ record, act }} onClose={close} />}
+      {open === "continue" && <ContinueDialog {...{ record, act }} onClose={close} />}
       {open === "replace" && <ReplaceDialog {...{ record, act }} onClose={close} />}
       {open === "audio" && (
         <Dialog
@@ -442,6 +459,7 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
           }}
           onClose={close}
         >
+          {!!record.joined_ms && <p>이어서 녹음한 부분은 아직 받아쓰지 못했습니다. 음성을 지우면 그 부분은 없어집니다.</p>}
           <p>원문과 정리는 남습니다. 음성은 되돌릴 수 없고, 다시 받아쓰기도 할 수 없습니다.</p>
         </Dialog>
       )}

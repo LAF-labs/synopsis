@@ -168,6 +168,7 @@ export interface RecordData {
   recorded_at: number;
   duration_ms: number;
   speakers_hint: number;
+  joined_ms: number; // where the new part starts while the record is being continued
   context: string;
   stale: number;
   audio: "none" | "kept" | "deleted";

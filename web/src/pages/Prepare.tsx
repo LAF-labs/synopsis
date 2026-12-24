@@ -3,6 +3,7 @@ import { useHere } from "../App";
 import { api, upload } from "../api";
 import { day, size } from "../format";
 import { Icon } from "../parts/Icon";
+import { Told, consent } from "../parts/Told";
 import { fail } from "../parts/toast";
 import { hand } from "../recorder/handoff";
 import { type Source, listen, microphones } from "../recorder/microphone";
@@ -34,7 +35,7 @@ export function PreparePage({ templateId }: { templateId: string }) {
   const [withCall, setWithCall] = useState(false);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [device, setDevice] = useState("");
-  const consent = useRef<HTMLInputElement>(null);
+  const box = useRef<HTMLInputElement>(null);
   const mic = useMicTest(device);
 
   useEffect(() => {
@@ -58,14 +59,14 @@ export function PreparePage({ templateId }: { templateId: string }) {
       other_language: language,
       folder_id: into?.id ?? "",
       recorded_at: recordedAt,
-      consent: { told, how: told ? "시작하기 전에 말로 알리고 동의를 받음" : "" },
+      consent: consent(told),
     };
     return (await api.post<{ id: string }>("/records", body)).id;
   };
   const start = async () => {
     if (settings.consent_required && !told) {
       setAsked(true);
-      consent.current?.focus();
+      box.current?.focus();
       return;
     }
     setBusy(true);
@@ -166,26 +167,7 @@ export function PreparePage({ templateId }: { templateId: string }) {
           </div>
         )}
 
-        <div className="field">
-          <span className="label">녹음을 알리셨나요?</span>
-          <p className="script">
-            기록을 정확하게 남기려고 대화를 녹음하겠습니다. 녹음은 이 기관 안의 서버에만 저장되고 밖으로 나가지 않습니다. 괜찮으시겠어요?
-          </p>
-          <label className="tick">
-            <input
-              ref={consent}
-              type="checkbox"
-              checked={told}
-              aria-invalid={asked && !told}
-              aria-describedby="consent-problem"
-              onChange={(e) => setTold(e.target.checked)}
-            />
-            <span>참석한 사람 모두에게 알리고 동의를 받았습니다</span>
-          </label>
-          <p id="consent-problem" className="problem" role="alert" hidden={!asked || told}>
-            녹음한다고 알린 뒤 위 칸을 눌러 주세요.
-          </p>
-        </div>
+        <Told told={told} onTold={setTold} missed={asked} box={box} />
 
         <details>
           <summary className="label" style={{ cursor: "pointer", minHeight: "3.2rem" }}>

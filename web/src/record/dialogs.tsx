@@ -1,8 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useHere } from "../App";
 import { api } from "../api";
 import { useForms } from "../pages/Home";
 import { Dialog } from "../parts/Dialog";
+import { Told, consent } from "../parts/Told";
 import { fail, say } from "../parts/toast";
+import { hand, take } from "../recorder/handoff";
+import { type Source, listen } from "../recorder/microphone";
 import type { Folder, Form, RecordData } from "../types";
 
 type Act = (work: Promise<unknown>, done?: string) => Promise<boolean>;
@@ -249,19 +253,83 @@ export function AgainDialog({ record, act, onClose }: Props) {
   };
   return (
     <Dialog title="다시 받아쓰기" submit="다시 받아쓰기" danger onSubmit={send} onClose={onClose}>
-      <fieldset className="field">
-        <legend>말하는 사람 수</legend>
-        <div className="choices">
-          {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
-            <label key={n} className="choice">
-              <input type="radio" name="again" checked={speakers === n} onChange={() => setSpeakers(n)} />
-              <span>{n || "모름"}</span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
+      <HowMany name="again" value={speakers} set={setSpeakers} legend="말하는 사람 수" />
       <p>음성을 처음부터 다시 듣습니다. 원문과 정리에 직접 고친 내용은 모두 사라집니다.</p>
     </Dialog>
+  );
+}
+
+export function ContinueDialog({ record, act, onClose }: Props) {
+  const { settings } = useHere();
+  const [speakers, setSpeakers] = useState(record.speakers_hint);
+  const [told, setTold] = useState(false);
+  const [missed, setMissed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const box = useRef<HTMLInputElement>(null);
+  const closed = useRef(false);
+  const close = () => {
+    closed.current = true;
+    onClose();
+  };
+  const start = async () => {
+    if (settings.consent_required && !told) {
+      setMissed(true);
+      box.current?.focus();
+      return;
+    }
+    setBusy(true);
+    let source: Source | undefined;
+    try {
+      source = await listen("", false); // ask for the microphone before the record is opened again
+      if (closed.current) return void source.stop();
+      const work = api.post(`/records/${record.id}/continue`, { consent: consent(told), speakers });
+      await work;
+      if (closed.current) {
+        // Cancelled while the server was opening the record: close it again as it was
+        void source.stop();
+        await act(api.post(`/records/${record.id}/finish`, {}));
+        return;
+      }
+      hand(record.id, source);
+      if (await act(work)) {
+        // The recording page takes the microphone. If it could not be loaded, it must not stay on.
+        setTimeout(() => {
+          const left = take(record.id);
+          if (!left) return;
+          void left.stop();
+          say("녹음 화면을 열지 못했습니다. 이 기록을 다시 열고 ‘이어서 녹음’을 눌러 주세요.");
+          onClose();
+        }, 1000);
+        return;
+      }
+    } catch (e) {
+      fail(e);
+    }
+    void source?.stop();
+    setBusy(false);
+  };
+  return (
+    <Dialog title="이어서 녹음하기" submit="녹음 시작" busy={busy} onSubmit={start} onClose={close}>
+      <p>지금 녹음 뒤에 이어 붙입니다. 원문에서 고친 내용과 화자 이름은 그대로 두고, 녹음을 끝내면 전체를 다시 정리합니다. 직접 쓰거나 고친 줄은 남지만, 확인 표시는 새로 해야 합니다.</p>
+      <Told told={told} onTold={setTold} missed={missed} box={box} />
+      <HowMany name="continue" value={speakers} set={setSpeakers} legend="말하는 사람 수 (앞부분까지 모두)" />
+    </Dialog>
+  );
+}
+
+function HowMany({ name, value, set, legend }: { name: string; value: number; set: (n: number) => void; legend: string }) {
+  return (
+    <fieldset className="field">
+      <legend>{legend}</legend>
+      <div className="choices">
+        {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+          <label key={n} className="choice">
+            <input type="radio" name={name} checked={value === n} onChange={() => set(n)} />
+            <span>{n || "모름"}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
   );
 }
 

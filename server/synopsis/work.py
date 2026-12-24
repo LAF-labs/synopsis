@@ -5,22 +5,23 @@ Jobs are rows in the database, so work that a restart interrupts starts again by
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import threading
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
 
 from . import audit
-from .audio import RATE, AudioError, decode, encode_mp3, to_float
+from .audio import MP3_PER_MS, RATE, AudioError, decode, encode_mp3, to_float
 from .db import Database, dumps, now
 from .directory import Directory, sign_out_gone
-from .records import FAILED, READY, SILENCE, WORKING, Store, correct
+from .records import FAILED, PAUSED, READY, SILENCE, WORKING, Store, correct
 from .speech.asr import SECOND, Desk
-from .speech.diarize import Turn, frame_energy, make_diarizer, segments, speech_map
+from .speech.diarize import FRAME_MS, Turn, frame_energy, go_on_from, make_diarizer, segments, speech_map
 from .speech.vad import voiced
 from .writer.llm import Writer, WriterError
 from .writer.notes import Line, Note, guess_roles, write_note
@@ -272,22 +273,39 @@ class Workers:
         with self.store.sealed(record, name) as f:
             return decode(f.read())
 
-    def speech(self, record: dict[str, Any], _: dict[str, Any]) -> None:
+    def speech(self, record: dict[str, Any], job: dict[str, Any]) -> None:
         store, rid, cfg = self.store, record["id"], self.store.cfg
         self._progress(rid, "decode")
         samples = self._samples(record)
         length_ms = len(samples) * 1000 // RATE
-        if length_ms < 500:
+        joined = record["joined_ms"]  # everything before it was written down earlier, and people may have changed it
+        if length_ms - joined < 500:
+            if joined:
+                return self._nothing_new(record, job, samples)
             raise AudioError("녹음이 너무 짧습니다.")
         store.touch(rid, duration_ms=length_ms)
         sound = to_float(samples)
 
         report = self._progress(rid, "speakers")
         heard = voiced(cfg, sound)
-        if not heard:
+        if not any(end > joined for _, end in heard):
+            if joined:
+                return self._nothing_new(record, job, samples)
             raise AudioError("말소리를 찾지 못했습니다. 마이크가 꺼져 있지 않았는지 확인해 주세요.")
         turns: list[Turn] = make_diarizer(cfg).turns(sound, record["speakers_hint"], report)
-        parts = segments(speech_map(turns, heard, length_ms), frame_energy(sound))
+        floor = speech_map(turns, heard, length_ms)
+        known: dict[int, int] = {}  # voices of the new part that were there before
+        if joined:
+            told = store.db.all(
+                "SELECT start_ms, end_ms, speaker FROM utterances WHERE record_id = ? AND start_ms < ?", rid, joined
+            )
+            known = go_on_from(
+                floor[: joined // FRAME_MS],
+                [(u["start_ms"], u["end_ms"], u["speaker"]) for u in told if u["speaker"] is not None],
+            )
+            floor[: joined // FRAME_MS] = -1
+        taken = store.db.value("SELECT max(idx) FROM speakers WHERE record_id = ?", rid) if joined else None
+        parts = segments(floor, frame_energy(sound))
 
         report = self._progress(rid, "words")
         words = [t["word"] for t in store.terms()]
@@ -299,45 +317,99 @@ class Workers:
             waiting.append(
                 (start, end, speaker, self.desk.submit(piece, words, other_language=record["other_language"]))
             )
-        rows, order = [], {}
+        rows, order = [], dict(known)
+        new = itertools.count(0 if taken is None else taken + 1)
         for n, (start, end, speaker, future) in enumerate(waiting, 1):
             text = correct(future.result(), fixes)
             if text:
-                rows.append((rid, start, end, order.setdefault(speaker, len(order)), text, text))
+                if speaker not in order:
+                    order[speaker] = next(new)
+                rows.append((rid, start, end, order[speaker], text, text))
             report(n / len(waiting))
         if not rows:
+            if joined:
+                return self._nothing_new(record, job, samples)
             raise AudioError("알아들을 수 있는 말이 없었습니다.")
 
         report = self._progress(rid, "save")
-        if not store.has_file(rid, "play"):
-            temporary = "play.new"
-            store.drop_file(rid, temporary)
-            with store.sealed(record, temporary, create=True) as f:
-                for chunk in encode_mp3(samples):
-                    f.append(chunk)
-                f.sync()
-            store._path(rid, temporary).rename(store._path(rid, "play"))
+        self._save_sound(record, samples, joined)
         with store.db.write() as con:
+            self._still(con, job)
             before = {
                 r["id"]: (r["start_ms"], r["end_ms"])
-                for r in store.db.all("SELECT id, start_ms, end_ms FROM utterances WHERE record_id = ?", rid)
+                for r in store.db.all(
+                    "SELECT id, start_ms, end_ms FROM utterances WHERE record_id = ? AND start_ms >= ?", rid, joined
+                )
             }
-            for table in ("utterances", "items", "speakers", "passages"):
-                con.execute(f"DELETE FROM {table} WHERE record_id = ?", (rid,))
+            for table in ("utterances", "passages"):
+                con.execute(f"DELETE FROM {table} WHERE record_id = ? AND start_ms >= ?", (rid, joined))
+            if joined:
+                con.execute("UPDATE sheets SET stale = 1 WHERE record_id = ?", (rid,))
+            else:
+                for table in ("items", "speakers"):
+                    con.execute(f"DELETE FROM {table} WHERE record_id = ?", (rid,))
             con.executemany(
                 "INSERT INTO utterances (record_id, start_ms, end_ms, speaker, text, heard) VALUES (?,?,?,?,?,?)", rows
             )
-            con.executemany("INSERT INTO speakers (record_id, idx) VALUES (?,?)", [(rid, i) for i in order.values()])
+            con.executemany(
+                "INSERT OR IGNORE INTO speakers (record_id, idx) VALUES (?,?)", [(rid, i) for i in {r[3] for r in rows}]
+            )
             self._cite_anew(con, rid, before)
-            con.execute("UPDATE records SET audio = 'kept', stale = 0, gist = '' WHERE id = ?", (rid,))
+            con.execute(
+                "UPDATE records SET audio = 'kept', stale = 0, gist = iif(?, gist, ''),"
+                " continued_at = iif(?, ?, continued_at), joined_ms = 0 WHERE id = ?",
+                (joined, joined, now(), rid),
+            )
+            # Papers made before the talk went on stay until a person asks for them again
+            sheets = [] if joined else store.db.all("SELECT id FROM sheets WHERE record_id = ?", rid)
+            self._hand_on(con, job, ["note"], [s["id"] for s in sheets])
+        self._wake["writing"].set()
         store.drop_file(rid, "live")
         store.drop_file(rid, "upload")
-        if cfg.second != "off":
-            self.add(rid, "listen")
-        self.add(rid, "note")
-        for sheet in store.db.all("SELECT id FROM sheets WHERE record_id = ?", rid):
-            self.add(rid, "sheet", sheet["id"])
+
+    def _hand_on(self, con: Any, job: dict[str, Any], kinds: list[str], sheets: Sequence[int] = ()) -> None:
+        """End a speech job and queue what follows, in one step with what it wrote. Done twice after a restart, it
+        would no longer know that it only had to add a part."""
+        rid = job["record_id"]
+        con.execute("DELETE FROM jobs WHERE id = ?", (job["id"],))
+        for kind in (["listen"] if self.store.cfg.second != "off" else []) + kinds:
+            self.add(rid, kind)
+        for sheet in sheets:
+            self.add(rid, "sheet", sheet)
         self.add(rid, "passages")
+
+    def _save_sound(self, record: dict[str, Any], samples: np.ndarray, joined: int) -> None:
+        """The mp3 for listening. After `joined` the new sound is put behind the old, which is not encoded again."""
+        store, rid = self.store, record["id"]
+        if store.has_file(rid, "play") and not joined:
+            return
+        temporary = "play.new"
+        store.drop_file(rid, temporary)
+        with store.sealed(record, temporary, create=True) as f:
+            if joined:
+                with store.sealed(record, "play") as old:
+                    # Up to there and no further: a run that was cut off may have added the new part already
+                    for chunk in old.read(0, joined * MP3_PER_MS):
+                        f.append(chunk)
+            new = samples[joined * RATE // 1000 :]
+            for chunk in encode_mp3(new) if len(new) else ():
+                f.append(chunk)
+            f.sync()
+        store._path(rid, temporary).rename(store._path(rid, "play"))
+
+    def _nothing_new(self, record: dict[str, Any], job: dict[str, Any], samples: np.ndarray) -> None:
+        """Nobody spoke after the record was continued: what was written stays, and the sound is kept."""
+        store, rid, joined = self.store, record["id"], record["joined_ms"]
+        self._save_sound(record, samples, joined)
+        with store.db.write() as con:
+            self._still(con, job)
+            for table in ("utterances", "passages"):  # what was written along
+                con.execute(f"DELETE FROM {table} WHERE record_id = ? AND start_ms >= ?", (rid, joined))
+            store.touch(rid, status=READY, step="", progress=1, duration_ms=len(samples) * 1000 // RATE, joined_ms=0)
+            written = store.db.value("SELECT 1 FROM items WHERE record_id = ? AND sheet = 0", rid)
+            self._hand_on(con, job, [] if written else ["note"])  # without a note it had failed before
+        self._wake["writing"].set()
+        store.drop_file(rid, "live")
 
     def listen(self, record: dict[str, Any], job: dict[str, Any]) -> bool | None:
         """Hear the talk again with another model, and mark where the numbers differ.
@@ -368,7 +440,7 @@ class Workers:
 
         def same(old: int) -> list[int]:
             if old not in before:
-                return []
+                return [old] if any(u["id"] == old for u in after) else []
             a, b = before[old]
             shared = {u["id"]: min(b, u["end_ms"]) - max(a, u["start_ms"]) for u in after}
             shortest = {u["id"]: min(b - a, u["end_ms"] - u["start_ms"]) for u in after}
@@ -537,19 +609,27 @@ class Workers:
                 return
 
     def sweep(self) -> None:
-        """Apply the storage periods the administrator chose. They count from the day a talk came in: the
-        recording may be much older."""
+        """Apply the storage periods the administrator chose. They count from the day a talk came in, or its
+        latest part: the recording may be much older."""
         db, days = self.store.db, self.store.settings()
         old = lambda key: now() - days[key] * 86400  # noqa: E731
         for r in db.all("SELECT id FROM records WHERE deleted_at < ?", old("trash_days")):
             self._clean(r["id"], "record_delete", "휴지통 보관 기간 지남")
-        idle = "status NOT IN ('working', 'recording')"
+        # Paused may be a lost connection, or an old record that is being continued today
+        idle = f"status NOT IN ('working', 'recording') AND NOT (status = 'paused' AND updated_at > {now() - 86400})"
+        since = "max(created_at, continued_at)"
+        for r in db.all(
+            f"SELECT id FROM records WHERE status = ? AND joined_ms > 0 AND {idle} AND {since} < ?",
+            PAUSED,
+            max((old(k) for k in ("record_days", "audio_days") if days[k]), default=0),
+        ):
+            self.add(r["id"], "speech")  # left open: the new part is written down first
         if days["record_days"]:
-            for r in db.all(f"SELECT id FROM records WHERE created_at < ? AND {idle}", old("record_days")):
+            for r in db.all(f"SELECT id FROM records WHERE {since} < ? AND {idle}", old("record_days")):
                 self._clean(r["id"], "record_delete", "기록 보관 기간 지남")
         if days["audio_days"]:
             for r in db.all(
-                f"SELECT id, status FROM records WHERE created_at < ? AND audio != 'deleted' AND {idle}",
+                f"SELECT id, status FROM records WHERE {since} < ? AND audio != 'deleted' AND {idle}",
                 old("audio_days"),
             ):
                 self._clean(r["id"], "audio_delete", "음성 보관 기간 지남")

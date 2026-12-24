@@ -15,6 +15,7 @@ from .models import model_path
 log = logging.getLogger("synopsis")
 FRAME_MS = 20  # resolution of the speaker map
 BRIEF = 2000  # ms of speech that are too few to know a voice by
+IN_COMMON = 1000  # ms of speech that tell that two speakers are the same
 
 Turn = tuple[int, int, int]  # start ms, end ms, speaker
 
@@ -235,6 +236,21 @@ def speech_map(turns: list[Turn], voiced: list[tuple[int, int]], length_ms: int)
             before = floor[:a][floor[:a] != -1]
             part[lost] = before[-1] if len(before) else 0
     return floor
+
+
+def go_on_from(floor: np.ndarray, told: list[Turn]) -> dict[int, int]:
+    """Which speaker of the map is whom among the speakers of an earlier part, by who was told to speak there.
+
+    `floor` is the map of that part alone. A moment in common is not enough to give a stranger someone's name."""
+    before = np.full(len(floor), -1, np.int16)
+    for start, end, speaker in told:
+        before[start // FRAME_MS : end // FRAME_MS + 1] = speaker
+    out = {}
+    for speaker in np.unique(floor[floor >= 0]):
+        shared = np.bincount(before[(floor == speaker) & (before >= 0)], minlength=1)
+        if shared.max() * FRAME_MS >= IN_COMMON:
+            out[int(speaker)] = int(shared.argmax())
+    return out
 
 
 def segments(floor: np.ndarray, energy: np.ndarray, max_ms: int = 28_000, join_ms: int = 700) -> list[Turn]:
