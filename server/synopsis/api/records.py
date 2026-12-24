@@ -215,13 +215,7 @@ def status(record_id: str, user: Me, svc: Svc) -> dict:
     record = svc.store.access(record_id, user, "note")
     ahead = 0
     if record["step"] in ("queued", "note_queued"):
-        kind = "speech" if record["step"] == "queued" else "note"
-        ahead = svc.db.value(
-            "SELECT count(*) FROM jobs WHERE kind = ? AND id < (SELECT id FROM jobs WHERE record_id = ? AND kind = ?)",
-            kind,
-            record_id,
-            kind,
-        )
+        ahead = svc.workers.ahead(record_id, "speech" if record["step"] == "queued" else "note")
     return {k: record[k] for k in ("status", "step", "progress", "error", "updated_at")} | {
         "ahead": ahead,
         "pending": svc.store.pending(record_id),
