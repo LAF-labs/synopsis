@@ -15,6 +15,7 @@ from .audio import BYTES_PER_MS
 from .config import Config
 from .db import Database, dumps, new_id, now
 from .vault import SealedFile, Vault
+from .writer.check import misheard
 
 NEW, RECORDING, PAUSED, WORKING, READY, FAILED = "new", "recording", "paused", "working", "ready", "failed"
 
@@ -30,6 +31,8 @@ DEFAULTS: dict[str, Any] = {
     "place": "",  # shown on the sign-in page and in exports
 }
 
+
+DOUBT = "받아쓴 숫자가 확실하지 않습니다"  # for those who may not read the words
 
 # Whether a person (named twice) may also read the words of record r, not only its note
 WORDS = "(r.owner_id = ? OR EXISTS (SELECT 1 FROM reach a WHERE a.record_id = r.id AND a.user_id = ? AND a.level > 1))"
@@ -195,10 +198,13 @@ class Store:
         out["owner_name"] = self.db.value("SELECT name FROM users WHERE id = ?", record["owner_id"])
         out["speakers"] = self.db.all("SELECT idx, name, guess FROM speakers WHERE record_id = ? ORDER BY idx", rid)
         out["utterances"] = self.db.all(
-            "SELECT id, start_ms, end_ms, speaker, text, translated, hidden, edited_at IS NOT NULL AS edited FROM utterances"
-            " WHERE record_id = ? ORDER BY start_ms, id",
+            "SELECT id, start_ms, end_ms, speaker, text, translated, hidden, other, edited_at IS NOT NULL AS edited"
+            " FROM utterances WHERE record_id = ? ORDER BY start_ms, id",
             rid,
         )
+        for u in out["utterances"]:
+            u["doubt"] = misheard(u["text"], u["other"]) if u["other"] else ""
+            u["other"] = u["other"] if u["doubt"] else ""
         out["notes"] = self.db.all(
             "SELECT n.id, n.at_ms, n.kind, n.text, u.name AS by FROM notes n JOIN users u ON u.id = n.user_id"
             " WHERE record_id = ? ORDER BY at_ms, n.id",
@@ -221,7 +227,12 @@ class Store:
             hidden = {u["id"] for u in out["utterances"] if u["hidden"]}
             out["items"] = [i for i in out["items"] if not i["cites"] or set(i["cites"]) - hidden]
             out |= {k: [] for k in ("utterances", "notes", "questions", "passages")} | {"audio": "none", "context": ""}
-            out["items"] = [i | {"cites": []} for i in out["items"]]
+            # The numbers in question come from the words
+            doubts = set(self.doubts(rid).values())
+            out["items"] = [
+                i | {"cites": [], "flags": list(dict.fromkeys(DOUBT if f in doubts else f for f in i["flags"]))}
+                for i in out["items"]
+            ]
         return out
 
     def passages(self, record_id: str) -> list[dict[str, Any]]:
@@ -241,7 +252,38 @@ class Store:
             " FROM items i LEFT JOIN users u ON u.id = i.checked_by WHERE i.record_id = ? ORDER BY i.pos, i.id",
             record_id,
         )
-        return [r | {k: json.loads(r[k]) for k in ("extra", "cites", "flags")} for r in rows]
+        doubts = self.doubts(record_id)
+        out = [r | {k: json.loads(r[k]) for k in ("extra", "cites", "flags")} for r in rows]
+        return [i | {"flags": i["flags"] + [doubts[c] for c in i["cites"] if c in doubts]} for i in out]
+
+    def doubts(self, record_id: str) -> dict[int, str]:
+        """The utterances in which another model heard other numbers, until a person has decided."""
+        rows = self.db.all("SELECT id, text, other FROM utterances WHERE record_id = ? AND other != ''", record_id)
+        return {r["id"]: doubt for r in rows if (doubt := misheard(r["text"], r["other"]))}
+
+    def heard_again(self, record_id: str, utterance: dict[str, Any], other: str) -> None:
+        """Keep what the other model heard if its numbers differ. Lines approved before that need another look."""
+        doubt = bool(other and misheard(utterance["text"], other))
+        with self.db.write() as con:
+            done = con.execute(
+                "UPDATE utterances SET other = ? WHERE id = ? AND text = ?",
+                (other if doubt else "", utterance["id"], utterance["text"]),
+            )
+            if doubt and done.rowcount:
+                con.execute(
+                    "UPDATE items SET checked_by = NULL, checked_at = NULL WHERE record_id = ?"
+                    " AND EXISTS (SELECT 1 FROM json_each(items.cites) WHERE value = ?)",
+                    (record_id, utterance["id"]),
+                )
+
+    def settle_doubt(self, record_id: str, utterance_id: int) -> None:
+        """A person listened, and the numbers are right as they are written."""
+        with self.db.write() as con:
+            done = con.execute(
+                "UPDATE utterances SET other = '' WHERE id = ? AND record_id = ?", (utterance_id, record_id)
+            )
+            if not done.rowcount:
+                raise NotFound
 
     def touch(self, record_id: str, **values: Any) -> None:
         values["updated_at"] = now()
@@ -260,7 +302,7 @@ class Store:
             if not done.rowcount:
                 raise NotFound
             if "text" in values:
-                con.execute("UPDATE utterances SET translated = '' WHERE id = ?", (utterance_id,))
+                con.execute("UPDATE utterances SET translated = '', other = '' WHERE id = ?", (utterance_id,))
             if "speaker" in values:
                 con.execute(
                     "INSERT OR IGNORE INTO speakers (record_id, idx) VALUES (?, ?)", (record_id, values["speaker"])

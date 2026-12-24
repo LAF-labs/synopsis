@@ -7,7 +7,7 @@ Models are not part of this repository. `synopsis models` downloads them from th
 sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx). Their own licences apply:
 
   OpenAI Whisper large-v3-turbo    MIT
-  Qwen3-ASR 0.6B (optional)        Apache-2.0
+  Qwen3-ASR 0.6B                   Apache-2.0
   Silero VAD                       MIT
   NVIDIA Nemotron 3 Diarization    OpenMDW-1.1
   pyannote segmentation 3.0        MIT

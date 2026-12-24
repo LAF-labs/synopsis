@@ -27,6 +27,15 @@ async function signIn(page: Page, login = "boss", password = PASSWORD) {
   await expect(page.getByRole("heading", { name: "지난 기록" })).toBeVisible();
 }
 
+async function uploadTalk(page: Page) {
+  await page.getByRole("link", { name: /^진료/ }).click();
+  await page.getByLabel("녹음 파일 올리기").check();
+  await page.locator("input[type=file]").setInputFiles(SOUND);
+  await page.getByText("참석한 사람 모두에게").click();
+  await page.getByRole("button", { name: "올리고 받아쓰기" }).click();
+  await expect(page.locator(".item").first()).toBeVisible({ timeout: 30_000 });
+}
+
 test("the first visitor sets the place up", async ({ page }) => {
   await page.goto("/");
   await page.getByLabel("기관 이름").fill("라프의원");
@@ -127,12 +136,7 @@ test("a lost connection loses no sound", async ({ page }) => {
 
 test("upload, correct, approve, ask and take out @phone", async ({ page }) => {
   await signIn(page);
-  await page.getByRole("link", { name: /^진료/ }).click();
-  await page.getByLabel("녹음 파일 올리기").check();
-  await page.locator("input[type=file]").setInputFiles(SOUND);
-  await page.getByText("참석한 사람 모두에게").click();
-  await page.getByRole("button", { name: "올리고 받아쓰기" }).click();
-  await expect(page.locator(".item").first()).toBeVisible({ timeout: 30_000 });
+  await uploadTalk(page);
 
   const talk = page.getByRole("tab", { name: "원문" });
   const phone = await talk.isVisible();
@@ -176,6 +180,19 @@ test("upload, correct, approve, ask and take out @phone", async ({ page }) => {
   await page.getByRole("button", { name: "휴지통에 넣기" }).click();
   await page.getByRole("button", { name: "되돌리기" }).click();
   await expect(page.locator(".item").first()).toBeVisible();
+});
+
+test("a number that another model heard differently waits for a person @phone", async ({ page }) => {
+  await signIn(page);
+  await uploadTalk(page);
+  const talk = page.getByRole("tab", { name: "원문" });
+  if (await talk.isVisible()) await talk.click();
+  const line = page.locator(".line", { hasText: "만 구천 원" }).first();
+  await expect(line.locator(".misheard")).toContainText("다시 들으니 숫자가 다릅니다: 19000 또는 18000");
+  await line.getByRole("button", { name: "들어 보기" }).click();
+  await expect.poll(() => page.evaluate(() => document.querySelector("audio")?.currentTime ?? 0)).toBeGreaterThan(5);
+  await line.getByRole("button", { name: "적힌 숫자가 맞음" }).click();
+  await expect(line.locator(".misheard")).toHaveCount(0);
 });
 
 test("headings, an outline and a second paper from one talk @phone", async ({ page }) => {

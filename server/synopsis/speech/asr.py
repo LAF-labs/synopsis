@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import itertools
 import queue
+import re
 import threading
 import wave
 from collections.abc import Sequence
@@ -19,7 +20,7 @@ from ..config import Config
 from ..netguard import require_private
 from .models import model_path
 
-LIVE, BATCH = 0, 1  # a conversation going on right now is always served first
+LIVE, BATCH, SECOND = 0, 1, 2  # a conversation going on right now is always served first
 
 # Whisper makes these up when it is given near silence.
 _INVENTED = {
@@ -126,6 +127,8 @@ class OpenAICompatible:
         return str(reply.json()["text"]).strip()
 
 
+# Whisper can get stuck on a sentence and write it over and over.
+_STUCK = re.compile(r"(\S.{5,}?)([.?!]?)(?:\s*\1[.?!]?){2,}")
 ENGINES = {"whisper": Whisper, "qwen3": Qwen3, "openai": OpenAICompatible}
 
 
@@ -134,7 +137,7 @@ def clean(text: str, seconds: float) -> str:
     bare = "".join(c for c in text if c.isalnum()).lower()
     if not bare or (seconds < 4 and (bare in _INVENTED or bare.startswith(_INVENTED_STARTS))):
         return ""
-    return " ".join(text.split())
+    return " ".join(_STUCK.sub(r"\1\2", text).split())
 
 
 class Desk:
@@ -143,6 +146,7 @@ class Desk:
     def __init__(self, cfg: Config):
         self._cfg = cfg
         self._engine: Engine | None = None
+        self._second: Engine | None = None
         self._queue: queue.PriorityQueue = queue.PriorityQueue()
         self._order = itertools.count()
         self._thread: threading.Thread | None = None
@@ -155,9 +159,23 @@ class Desk:
                 self._engine = ENGINES[self._cfg.asr](self._cfg)
             return self._engine
 
+    @property
+    def second(self) -> Engine | None:
+        """Another model for the same sound: two models seldom mishear a number in the same way."""
+        choice = self._cfg.second
+        if choice == "off":
+            return None
+        if choice == "auto":
+            choice = "whisper" if self._cfg.asr == "qwen3" else "qwen3"
+        with self._start:
+            if self._second is None:
+                self._second = ENGINES[choice](self._cfg)
+            return self._second
+
     def submit(
         self, samples: np.ndarray, terms: Sequence[str] = (), priority: int = BATCH, other_language: str = ""
     ) -> Future[str]:
+        """Priority SECOND asks the second model."""
         future: Future[str] = Future()
         self._queue.put((priority, next(self._order), future, samples, tuple(terms), other_language))
         with self._start:
@@ -168,11 +186,12 @@ class Desk:
 
     def _work(self) -> None:
         while True:
-            _, _, future, samples, terms, other_language = self._queue.get()
+            priority, _, future, samples, terms, other_language = self._queue.get()
             if not future.set_running_or_notify_cancel():
                 continue
             try:
-                text = self.engine.transcribe(samples, terms, other_language)
+                engine = self.second if priority == SECOND else self.engine
+                text = engine.transcribe(samples, terms, other_language)
                 future.set_result(clean(text, len(samples) / RATE))
             except BaseException as e:
                 future.set_exception(e)

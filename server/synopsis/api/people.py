@@ -235,6 +235,7 @@ def system(_: Admin, svc: Svc) -> dict:
 
     return {
         "speech": probe(lambda: svc.desk.engine),
+        "second": None if svc.cfg.second == "off" else probe(lambda: svc.desk.second),
         "speakers": probe(lambda: make_diarizer(svc.cfg)),
         "writer": {"name": f"{svc.cfg.llm_model} ({svc.cfg.llm_url})", "error": svc.writer.ready()},
         "queue": svc.db.value("SELECT count(*) FROM jobs"),

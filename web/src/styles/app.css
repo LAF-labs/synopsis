@@ -957,6 +957,19 @@
   font-weight: 600;
   color: var(--ink-2);
 }
+.misheard {
+  display: grid;
+  gap: var(--g1);
+  margin: var(--g1) 0 var(--g3);
+  padding-left: var(--g3);
+  border-left: 3px solid var(--doubt-line);
+  font-family: var(--written);
+}
+.misheard .doubt {
+  color: var(--doubt);
+  font-size: 1.5rem;
+  font-weight: 600;
+}
 .item .doubt {
   grid-column: 2 / -1;
   color: var(--doubt);

@@ -82,6 +82,8 @@ export interface Utterance {
   translated: string;
   hidden: number;
   edited: number;
+  doubt?: string; // the numbers may be misheard
+  other?: string; // what the other model heard then
 }
 
 export interface Note {

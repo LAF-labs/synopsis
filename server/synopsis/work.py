@@ -18,7 +18,7 @@ from . import audit
 from .audio import RATE, AudioError, decode, encode_mp3, to_float
 from .db import dumps, now
 from .records import FAILED, READY, WORKING, Store, correct
-from .speech.asr import Desk
+from .speech.asr import SECOND, Desk
 from .speech.diarize import Turn, frame_energy, make_diarizer, segments, speech_map
 from .speech.vad import voiced
 from .writer.llm import Writer, WriterError
@@ -98,7 +98,7 @@ class Outdated(Exception):
 class Workers:
     """Two lines of work, one thread each. The writer does what people wait for first."""
 
-    KINDS = {"speech": ("speech",), "writing": ("note", "sheet", "translation", "passages")}  # noqa: RUF012
+    KINDS = {"speech": ("speech", "listen"), "writing": ("note", "sheet", "translation", "passages")}  # noqa: RUF012
 
     def __init__(self, store: Store, desk: Desk, writer: Writer):
         self.store, self.desk, self.writer = store, desk, writer
@@ -127,7 +127,7 @@ class Workers:
         if kind in ("speech", "note"):
             step = "queued" if kind == "speech" else "note_queued"
             self.store.touch(record_id, status=WORKING, step=step, progress=0, error="")
-        self._wake["speech" if kind == "speech" else "writing"].set()
+        self._wake["speech" if kind in self.KINDS["speech"] else "writing"].set()
 
     def _loop(self, name: str) -> None:
         while not self._stop.is_set():
@@ -150,11 +150,11 @@ class Workers:
                 self._wake[name].clear()
                 continue
             db.run("UPDATE jobs SET tries = tries + 1 WHERE id = ?", row["id"])
-            error = ""
+            error, done = "", True
             try:
                 if row["tries"] >= 3:
                     raise RuntimeError("처리 중에 서버가 여러 번 멈췄습니다. 관리자에게 알려 주세요.")
-                self._do(row)
+                done = self._do(row) is not False
             except Outdated:
                 pass
             except (AudioError, WriterError) as e:
@@ -165,12 +165,17 @@ class Workers:
                 error = str(e) if isinstance(e, RuntimeError | FileNotFoundError) else "처리하지 못했습니다."
             if error and db.value("SELECT 1 FROM jobs WHERE id = ?", row["id"]):  # not asked for anew meanwhile
                 self._failed(row, error)
-            db.run("DELETE FROM jobs WHERE id = ?", row["id"])
+            if done:
+                db.run("DELETE FROM jobs WHERE id = ?", row["id"])
+            else:
+                db.run("UPDATE jobs SET tries = 0 WHERE id = ?", row["id"])
 
-    def _do(self, job: dict[str, Any]) -> None:
+    def _do(self, job: dict[str, Any]) -> bool | None:
+        """False: there is more to do, but something else goes first."""
         record = self.store.db.one("SELECT * FROM records WHERE id = ?", job["record_id"])
-        {
+        return {
             "speech": self.speech,
+            "listen": self.listen,
             "note": self.note,
             "sheet": self.sheet,
             "translation": self.translation,
@@ -185,7 +190,7 @@ class Workers:
             # A missing note does not make the transcript unusable.
             status = READY if kind == "note" else FAILED
             self.store.touch(job["record_id"], status=status, step=kind, error=error)
-        # Headings and translations are extras: the record is complete without them.
+        # Headings, translations and the second listening are extras: the record is complete without them.
 
     def _still(self, con: Any, job: dict[str, Any]) -> None:
         if not con.execute("SELECT 1 FROM jobs WHERE id = ?", (job["id"],)).fetchone():
@@ -278,10 +283,36 @@ class Workers:
             con.execute("UPDATE records SET audio = 'kept', stale = 0, gist = '' WHERE id = ?", (rid,))
         store.drop_file(rid, "live")
         store.drop_file(rid, "upload")
+        if cfg.second != "off":
+            self.add(rid, "listen")
         self.add(rid, "note")
         for sheet in store.db.all("SELECT id FROM sheets WHERE record_id = ?", rid):
             self.add(rid, "sheet", sheet["id"])
         self.add(rid, "passages")
+
+    def listen(self, record: dict[str, Any], job: dict[str, Any]) -> bool | None:
+        """Hear the talk again with another model, and mark where the numbers differ.
+
+        A misheard number is written down like any other, and the note repeats it faithfully. Only the sound
+        can tell, and two models seldom mishear it in the same way.
+        """
+        store, rid = self.store, record["id"]
+        rows = store.db.all("SELECT * FROM utterances WHERE record_id = ? AND other IS NULL ORDER BY start_ms", rid)
+        if not rows or self.desk.second is None:
+            return None
+        sound = to_float(self._samples(record))
+        fixes = store.corrections()
+        for row in rows:
+            if self._stop.is_set() or store.db.value("SELECT 1 FROM jobs WHERE kind = 'speech'"):
+                return False
+            piece = sound[max(0, row["start_ms"] - PAD_MS) * RATE // 1000 : (row["end_ms"] + PAD_MS) * RATE // 1000]
+            # Without the words of the place: some models write them down where nobody said them.
+            again = self.desk.submit(piece, (), SECOND, record["other_language"]).result()
+            comparable = not row["edited_at"] and korean(row["text"]) and korean(again)
+            with store.db.write() as con:
+                self._still(con, job)
+                store.heard_again(rid, row, correct(again, fixes) if comparable else "")
+        return None
 
     def _cite_anew(self, con: Any, rid: str, before: dict[int, tuple[int, int]]) -> None:
         """Answers given earlier, often while recording, point to words that now have other numbers."""

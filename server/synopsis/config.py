@@ -31,6 +31,8 @@ class Config:
     asr: str = field(default_factory=lambda: _env("ASR", "whisper"))
     asr_url: str = field(default_factory=lambda: _env("ASR_URL", "").rstrip("/"))
     asr_model: str = field(default_factory=lambda: _env("ASR_MODEL", "whisper-large-v3"))
+    # Numbers are heard a second time, by the other in-process model: auto | whisper | qwen3 | off
+    second: str = field(default_factory=lambda: _env("SECOND", "auto"))
     # Speakers: auto | nemotron | pyannote
     diarizer: str = field(default_factory=lambda: _env("DIARIZER", "auto"))
     threads: int = field(default_factory=lambda: int(_env("THREADS", str(max(1, (os.cpu_count() or 2) - 1)))))

@@ -61,6 +61,7 @@ PyPI의 sherpa-onnx 2.0.4에는 Nemotron 화자 구분이 들어 있지 않습�
 | `SYNOPSIS_LLM_TIMEOUT` | `900` | 답을 기다리는 시간(초) |
 | `SYNOPSIS_ASR` | `whisper` | `whisper`, `qwen3`, `openai`(GPU 전사 서버) |
 | `SYNOPSIS_ASR_URL`, `SYNOPSIS_ASR_MODEL` | 없음, `whisper-large-v3` | `openai`일 때의 서버 |
+| `SYNOPSIS_SECOND` | `auto` | 숫자를 다시 들을 모델. `auto`는 받아쓰기에 쓰지 않은 쪽, 그 밖에 `whisper`, `qwen3`, `off` |
 | `SYNOPSIS_DIARIZER` | `auto` | `nemotron`, `pyannote` |
 | `SYNOPSIS_THREADS` | 코어 수 - 1 | 음성 처리에 쓰는 스레드 |
 | `SYNOPSIS_SESSION_HOURS` | `10` | 쓰지 않을 때 로그인이 끝나는 시간 |

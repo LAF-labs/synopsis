@@ -107,7 +107,11 @@ def build(record: dict[str, Any], options: Options, place: str = "") -> Sheet:
             if rows:
                 sections.append((s["title"], rows))
     said = [
-        (clock(u["start_ms"]), speaker_label(u["speaker"], names), HIDDEN if u["hidden"] else clean(u["text"]))
+        (
+            clock(u["start_ms"]),
+            speaker_label(u["speaker"], names),
+            HIDDEN if u["hidden"] else clean(u["text"]) + (" [숫자 확인 필요]" if u["doubt"] else ""),
+        )
         for u in record["utterances"]
     ]
     gist = clean(paper["gist"]) if options.note else ""

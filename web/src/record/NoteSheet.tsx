@@ -79,6 +79,11 @@ export function NoteSheet({ record, locked, sheet, onSheet, onNew, lit, onPick, 
           {other ? "문서를 쓰는 중입니다. 다른 문서를 보고 있어도 됩니다." : "원문을 읽고 정리하는 중입니다. 원문은 먼저 볼 수 있습니다."}
         </p>
       )}
+      {!other && record.pending.includes("listen") && (
+        <p className="notice calm" role="status">
+          잘못 들은 숫자가 없는지 다시 듣는 중입니다. 다르게 들리는 숫자가 있으면 그 줄에 표시합니다.
+        </p>
+      )}
       {items.length > 0 && (
         <div className="checkbar">
           <span>

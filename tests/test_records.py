@@ -10,6 +10,7 @@ from conftest import settle, start, tone, wav
 from docx import Document
 from synopsis.cli import backup
 from synopsis.records import correct
+from synopsis.speech.asr import clean
 
 
 def upload(client, template="meeting", **extra) -> dict:
@@ -315,3 +316,87 @@ def test_words_left_out_do_not_reach_the_model(boss, svc, record):
     boss.post(f"/api/records/{rid}/write", json={})
     settle(boss, rid)
     assert u["text"] not in svc.writer.prompts[-1]
+
+
+def heard_twice(client, record_id: str) -> dict:
+    """The record once the second listening is over."""
+    for _ in range(200):
+        if "listen" not in client.get(f"/api/records/{record_id}/status").json()["pending"]:
+            return client.get(f"/api/records/{record_id}").json()
+        time.sleep(0.05)
+    raise AssertionError("still listening")
+
+
+def test_a_number_heard_differently_the_second_time_is_flagged(svc, boss, join):
+    svc.desk._second.swap = {"십이일": "십사일"}
+    rid = upload(boss)["id"]
+    record = heard_twice(boss, rid)
+    third = record["utterances"][2]
+    assert third["doubt"] == "다시 들으니 숫자가 다릅니다: 12 또는 14"
+    assert "십사일" in third["other"]
+    assert not any(u["doubt"] for u in record["utterances"] if u["id"] != third["id"])
+    flagged = [i for i in record["items"] if third["id"] in i["cites"]]
+    assert flagged and all(third["doubt"] in i["flags"] for i in flagged)
+    boss.post(f"/api/records/{rid}/check-all")  # passes over them
+    items = boss.get(f"/api/records/{rid}").json()["items"]
+    assert not any(i["checked_at"] for i in items if third["id"] in i["cites"])
+    assert "[숫자 확인 필요]" in boss.get(f"/api/records/{rid}/export?format=txt").text
+
+    reader = join("kim", "김실장")  # may read the note, not the words
+    boss.put(f"/api/records/{rid}/shares", json={"user_id": reader.user_id, "access": "note"})
+    seen = reader.get(f"/api/records/{rid}")
+    assert "14" not in seen.text and "받아쓴 숫자가 확실하지 않습니다" in seen.text
+
+    # A person listens, and it was right.
+    assert boss.patch(f"/api/records/{rid}/utterances/{third['id']}", json={"settled": True}).status_code == 200
+    record = boss.get(f"/api/records/{rid}").json()
+    assert not any(u["doubt"] for u in record["utterances"])
+    assert not any(i["flags"] for i in record["items"] if third["id"] in i["cites"])
+    assert not record["stale"]
+
+
+def test_a_correction_settles_the_doubt(svc, boss):
+    svc.desk._second.swap = {"십이일": "십사일"}
+    record = heard_twice(boss, upload(boss)["id"])
+    path = f"/api/records/{record['id']}/utterances/{record['utterances'][2]['id']}"
+    boss.patch(path, json={"text": "일월 십삼일에 출시하기로 하죠"})
+    record = boss.get(f"/api/records/{record['id']}").json()
+    assert not any(u["doubt"] for u in record["utterances"])
+
+
+def test_lines_approved_before_the_second_listening_need_another_look(svc, boss):
+    record = heard_twice(boss, upload(boss)["id"])
+    rid, third = record["id"], record["utterances"][2]
+    boss.post(f"/api/records/{rid}/check-all")
+    row = svc.db.one("SELECT * FROM utterances WHERE id = ?", third["id"])
+    svc.store.heard_again(rid, row, "일월 십사일에 출시하기로 하죠")
+    items = boss.get(f"/api/records/{rid}").json()["items"]
+    assert all(bool(i["checked_at"]) != (third["id"] in i["cites"]) for i in items if not i["extra"].get("due"))
+
+
+def test_a_new_recording_goes_before_the_second_listening(svc, boss):
+    """And the listening goes on afterwards from where it was."""
+    order, first, second = [], svc.desk._engine.transcribe, svc.desk._second.transcribe
+    rids = []
+
+    def once(samples, terms, other=""):
+        order.append("listen")
+        if len(order) == 7:  # the first record is written down and half heard again
+            rids.append(start(boss))
+            boss.post(f"/api/records/{rids[1]}/upload", content=wav(15))
+        return second(samples, terms, other)
+
+    svc.desk._engine.transcribe = lambda *a: (order.append("speech"), first(*a))[1]
+    svc.desk._second.transcribe = once
+    rids.append(start(boss))
+    boss.post(f"/api/records/{rids[0]}/upload", content=wav(15))
+    settle(boss, rids[0])
+    heard_twice(boss, rids[0])
+    settle(boss, rids[1])
+    heard_twice(boss, rids[1])
+    assert order == ["speech"] * 6 + ["listen"] + ["speech"] * 6 + ["listen"] * 11
+
+
+def test_a_sentence_written_over_and_over_is_kept_once():
+    assert clean("체온이 38.5도까지 올랐어요. " * 4 + "체온이 38.5도까지 올랐어요", 3) == "체온이 38.5도까지 올랐어요."
+    assert clean("네 네 네 네 알겠습니다", 3) == "네 네 네 네 알겠습니다"

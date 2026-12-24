@@ -98,6 +98,8 @@ MIGRATIONS = [
       action TEXT NOT NULL, record_id TEXT, detail TEXT NOT NULL DEFAULT '', ip TEXT NOT NULL DEFAULT '',
       prev TEXT NOT NULL, hash TEXT NOT NULL);
     """,
+    # What another model heard, when its numbers differ. '': they agree, or a person has decided. NULL: not compared.
+    "ALTER TABLE utterances ADD COLUMN other TEXT",
 ]
 
 
