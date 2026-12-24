@@ -282,7 +282,7 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
                   <span>{clock(r.u.start_ms)}</span>
                 </span>
                 <span className="who" style={{ color: `var(--s${(r.u.speaker ?? 0) % 8})` }}>
-                  <span>{r.u.speaker === null ? "" : speakerName([], r.u.speaker)}</span>
+                  <span>{r.u.speaker === null ? "" : speakerName(record.speakers, r.u.speaker)}</span>
                 </span>
                 <div className="said words">
                   <p>

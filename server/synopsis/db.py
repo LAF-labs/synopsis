@@ -105,6 +105,12 @@ MIGRATIONS = [
     ALTER TABLE users ADD COLUMN directory TEXT NOT NULL DEFAULT '';
     CREATE UNIQUE INDEX users_directory ON users (directory) WHERE directory != '';
     """,
+    # joined_ms: where the new part starts while a finished record is being continued, otherwise 0.
+    # continued_at: when a part was last added. The storage periods count from then.
+    """
+    ALTER TABLE records ADD COLUMN joined_ms INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE records ADD COLUMN continued_at REAL NOT NULL DEFAULT 0;
+    """,
 ]
 
 

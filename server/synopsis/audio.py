@@ -13,6 +13,8 @@ import numpy as np
 
 RATE = 16_000
 BYTES_PER_MS = RATE * 2 // 1000
+MP3_PER_MS = 6  # bytes at 48 kbit/s
+WHOLE_MS = 180  # five mp3 frames: a place where the file, the samples and the speaker map can all be cut
 
 
 class AudioError(RuntimeError):

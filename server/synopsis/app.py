@@ -16,7 +16,7 @@ from .auth import Brake
 from .config import Config, config
 from .db import Database
 from .directory import make_directory
-from .records import NEW, PAUSED, RECORDING, NotFound, Store
+from .records import NEW, PAUSED, READY, RECORDING, REOPENING, NotFound, Store
 from .speech.asr import Desk
 from .vault import Vault
 from .work import Workers
@@ -53,6 +53,7 @@ def create_app(services: Services | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Recordings cut off by a restart can be continued. Records that never got any sound are dropped.
         svc.db.run("UPDATE records SET status = ? WHERE status = ?", PAUSED, RECORDING)
+        svc.db.run("UPDATE records SET status = ?, step = '' WHERE step = ?", READY, REOPENING)
         for r in svc.db.all("SELECT id FROM records WHERE status = ?", NEW):
             svc.store.destroy(r["id"])
         svc.workers.start()
