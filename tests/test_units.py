@@ -8,6 +8,7 @@ import httpx
 import numpy as np
 import pytest
 from synopsis import config, netguard
+from synopsis.audio import RATE, noisy
 from synopsis.config import Config, local_time
 from synopsis.export import mask
 from synopsis.relay import open_way
@@ -175,6 +176,31 @@ def test_the_relay_opens_only_to_private_servers():
 
     assert asyncio.run(ask("127.0.0.1:{port}")) == b"hello hi"
     assert asyncio.run(ask("8.8.8.8:{port}")) == b""
+
+
+def test_a_loud_room_is_told_from_a_quiet_one():
+    chance = np.random.default_rng(1)
+
+    def talk(seconds):
+        beat = np.resize(np.repeat([1.0, 1.0, 1.0, 0.0], RATE // 2), seconds * RATE)
+        return beat * 0.1 * np.sin(np.arange(seconds * RATE) * 0.1)
+
+    def room(voice, noise):
+        return (voice + chance.normal(0, noise, len(voice))).astype(np.float32)
+
+    voice, all_along = talk(60), [(0, 60_000)]
+    assert not noisy(room(voice, 0.002), all_along) and noisy(room(voice, 0.02), all_along)
+    assert not noisy(room(voice, 0.0002) * 0.05, all_along)  # a quiet recording
+    assert not noisy(voice.astype(np.float32), all_along)  # the microphone was off between the sentences
+    assert not noisy(room(voice, 0.02), [(0, 3000)])  # too little to tell
+    # Two minutes of talk in ten of a quiet room
+    assert not noisy(room(np.concatenate([talk(120), np.zeros(480 * RATE)]), 0.001), [(0, 120_000)])
+    # The first minute without any sound, then a loud room
+    late = np.concatenate([np.zeros(60 * RATE, np.float32), room(talk(120), 0.02)])
+    assert noisy(late, [(60_000, 180_000)])
+    # A few words now and then beside a machine
+    seldom = np.concatenate([np.concatenate([talk(4), np.zeros(26 * RATE)]) for _ in range(6)])
+    assert noisy(room(seldom, 0.02), [(i * 30_000, i * 30_000 + 4000) for i in range(6)])
 
 
 def writer_that(answers) -> Writer:

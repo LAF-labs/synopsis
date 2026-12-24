@@ -21,13 +21,14 @@ def tone(seconds: float) -> np.ndarray:
     return (np.sin(2 * np.pi * 220 * t) * 9000).astype(np.int16)
 
 
-def wav(seconds: float) -> bytes:
+def wav(sound: float | np.ndarray) -> bytes:
+    """Samples, or so many seconds of a tone."""
     out = io.BytesIO()
     with wave.open(out, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(16000)
-        w.writeframes(tone(seconds).tobytes())
+        w.writeframes((sound.astype(np.int16) if isinstance(sound, np.ndarray) else tone(sound)).tobytes())
     return out.getvalue()
 
 

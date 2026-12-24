@@ -373,6 +373,14 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
             )}
           </div>
         )}
+        {!!record.noisy && record.status === "ready" && (
+          <div className="notice">
+            <p>
+              말소리가 주변 소리에 묻혀 잘못 받아쓴 말이 많을 수 있습니다.{" "}
+              {words && record.audio === "kept" ? "중요한 줄은 눌러서 소리로 확인해 주세요." : "중요한 내용은 함께 있던 사람에게 확인해 주세요."}
+            </p>
+          </div>
+        )}
       </div>
       {words && (
       <Player

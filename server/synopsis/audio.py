@@ -6,7 +6,7 @@ import os
 import subprocess
 import tempfile
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 
 import numpy as np
@@ -14,6 +14,7 @@ import numpy as np
 RATE = 16_000
 BYTES_PER_MS = RATE * 2 // 1000
 MP3_PER_MS = 6  # bytes at 48 kbit/s
+MARGIN = 22  # dB between voices and the room
 WHOLE_MS = 180  # five mp3 frames: a place where the file, the samples and the speaker map can all be cut
 
 
@@ -127,3 +128,24 @@ def encode_mp3(samples: np.ndarray) -> Iterator[bytes]:
 
 def to_float(samples: np.ndarray) -> np.ndarray:
     return samples.astype(np.float32) / 32768.0
+
+
+def noisy(sound: np.ndarray, heard: Sequence[tuple[int, int]]) -> bool:
+    """Whether voices hardly stand out from the room for most of the time that people talk (`heard`, in ms).
+
+    In each half minute, or longer if little is said, the loudest words are held against the quietest moments. Measured with noise mixed into sentences
+    read across a room: below MARGIN one letter in six and more came out wrong instead of one in fourteen.
+    web/src/recorder/room.ts does the same while people record."""
+    step, window = RATE // 20, 600
+    frames = sound[: len(sound) // step * step].reshape(-1, step)
+    loud = 20 * np.log10(np.maximum(np.sqrt((frames**2).mean(axis=1)), 1 / 32768))
+    talk = np.zeros(len(loud), bool)
+    for start, end in heard:
+        talk[max(0, start) // 50 : max(0, end) // 50] = True
+    told, first = [], 0
+    for end in range(window, len(loud) + window, window):
+        words = loud[first:end][talk[first:end]]
+        if len(words) >= 100:  # with less talk the voices can't be told yet
+            told.append(np.percentile(words, 93) - np.percentile(loud[first:end], 10) < MARGIN)
+            first = end
+    return bool(sum(told) * 2 > len(told))

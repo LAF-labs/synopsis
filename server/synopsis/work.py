@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 
 from . import audit
-from .audio import MP3_PER_MS, RATE, AudioError, decode, encode_mp3, to_float
+from .audio import MP3_PER_MS, RATE, AudioError, decode, encode_mp3, noisy, to_float
 from .db import Database, dumps, now
 from .directory import Directory, sign_out_gone
 from .records import FAILED, PAUSED, READY, SILENCE, WORKING, Store, correct
@@ -348,6 +348,7 @@ class Workers:
             raise AudioError("알아들을 수 있는 말이 없었습니다.")
 
         report = self._progress(rid, "save")
+        buried = noisy(sound[joined * RATE // 1000 :], [(a - joined, b - joined) for a, b in heard])
         self._save_sound(record, samples, joined)
         with store.db.write() as con:
             self._still(con, job)
@@ -373,8 +374,8 @@ class Workers:
             self._cite_anew(con, rid, before)
             con.execute(
                 "UPDATE records SET audio = 'kept', stale = 0, gist = iif(?, gist, ''),"
-                " continued_at = iif(?, ?, continued_at), joined_ms = 0 WHERE id = ?",
-                (joined, joined, now(), rid),
+                " continued_at = iif(?, ?, continued_at), noisy = iif(?, max(noisy, ?), ?), joined_ms = 0 WHERE id = ?",
+                (joined, joined, now(), joined, buried, buried, rid),
             )
             # Papers made before the talk went on stay until a person asks for them again
             sheets = [] if joined else store.db.all("SELECT id FROM sheets WHERE record_id = ?", rid)

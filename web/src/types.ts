@@ -171,6 +171,7 @@ export interface RecordData {
   joined_ms: number; // where the new part starts while the record is being continued
   context: string;
   stale: number;
+  noisy: number;
   audio: "none" | "kept" | "deleted";
   access: Access;
   other_language: string;

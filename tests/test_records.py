@@ -757,3 +757,15 @@ def test_changing_who_spoke_does_not_skip_the_second_listening(svc, boss):
     boss.patch(f"/api/records/{record['id']}/utterances/{fifth}", json={"speaker": 1})
     gate.set()
     assert heard_twice(boss, record["id"])["utterances"][4]["doubt"]
+
+
+def test_a_record_from_a_loud_room_says_so(boss):
+    def upload(sound):
+        rid = start(boss)
+        boss.post(f"/api/records/{rid}/upload", content=wav(sound))
+        return settle(boss, rid)["noisy"]
+
+    beat = np.tile(np.repeat([1, 1, 1, 0], 8000), 8) * np.sin(np.arange(16 * 16000) * 0.1) * 8000
+    noise = np.random.default_rng(1).normal(0, 1, len(beat))
+    assert upload(beat + 20 * noise) == 0
+    assert upload(beat + 1500 * noise) == 1
