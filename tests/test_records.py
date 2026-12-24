@@ -12,6 +12,9 @@ from docx import Document
 from synopsis.cli import backup
 from synopsis.records import _settled, _split_other, correct
 from synopsis.speech.asr import clean
+from synopsis.work import transcript_lines
+from synopsis.writer.llm import WriterError
+from synopsis.writer.notes import Line, guess_roles
 
 
 def upload(client, template="meeting", **extra) -> dict:
@@ -271,8 +274,62 @@ def test_roles_are_guessed_from_numbers_again(boss, svc):
     svc.writer.prompts.clear()
     boss.post(f"/api/records/{record['id']}/write", json={})
     settle(boss, record["id"])
-    guessing = next(p for p in svc.writer.prompts if "역할을 고르세요" in p)
+    guessing = next(p for p in svc.writer.prompts if "역할을 맡은" in p)
     assert "화자 1:" in guessing and "의사:" not in guessing
+
+
+def test_a_role_that_was_guessed_before_can_go(boss, svc):
+    record = upload(boss, "clinic")
+    guesses = lambda: [s["guess"] for s in boss.get(f"/api/records/{record['id']}").json()["speakers"]]  # noqa: E731
+    assert guesses() == ["의사", "환자"]
+    svc.writer.roles = {"의사": ["화자 1"], "간호사": ["화자 1"], "환자": ["화자 2"]}
+    boss.post(f"/api/records/{record['id']}/write", json={})
+    settle(boss, record["id"])
+    assert guesses() == ["", "환자"]  # one speaker in two roles is no answer
+
+
+def test_two_people_in_one_role_are_told_apart(boss, svc):
+    svc.writer.roles = {"보호자": ["화자 1", "화자 2"]}
+    record = upload(boss, "clinic")
+    assert [s["guess"] for s in record["speakers"]] == ["보호자", "보호자"]
+    assert "보호자:" not in svc.writer.prompts[-1] and "화자 2:" in svc.writer.prompts[-1]
+    boss.patch(f"/api/records/{record['id']}/speakers/1", json={"name": "보호자"})
+    lines, _ = transcript_lines(svc.store, record["id"])
+    assert {line.speaker for line in lines} == {"화자 1", "보호자"}
+
+
+def test_a_name_without_lines_does_not_take_a_role(boss, svc):
+    record = upload(boss, "clinic")
+    svc.db.run("INSERT INTO speakers (record_id, idx, name) VALUES (?, 2, '의사')", record["id"])
+    boss.post(f"/api/records/{record['id']}/write", json={})
+    settle(boss, record["id"])
+    assert boss.get(f"/api/records/{record['id']}").json()["speakers"][0]["guess"] == "의사"
+    assert "의사:" in svc.writer.prompts[-1]
+
+
+def test_a_guess_goes_with_the_lines(boss, svc):
+    record = upload(boss, "clinic")
+    svc.db.run("UPDATE utterances SET speaker = 0 WHERE record_id = ?", record["id"])
+    boss.post(f"/api/records/{record['id']}/write", json={})
+    settle(boss, record["id"])
+    assert svc.db.value("SELECT guess FROM speakers WHERE record_id = ? AND idx = 1", record["id"]) == ""
+
+
+def test_a_note_is_written_without_a_guess(boss, svc, monkeypatch):
+    def fails(*_):
+        raise WriterError("정리 모델의 답을 읽을 수 없습니다.")
+
+    monkeypatch.setattr("synopsis.work.guess_roles", fails)
+    record = upload(boss, "clinic")
+    assert record["items"] and not record["error"]
+    assert [s["guess"] for s in record["speakers"]] == ["", ""]
+
+
+def test_a_role_counts_only_when_both_answers_agree():
+    answers = [{"의사": ["화자 1"], "환자": ["화자 2"]}, {"의사": ["화자 1"], "환자": "화자 2"}]
+    writer = SimpleNamespace(budget=5000, ask=lambda *_: answers.pop(0))
+    lines = [Line(1, "화자 1", "어디가 불편하세요?"), Line(2, "화자 2", "머리가 아파요.")]
+    assert guess_roles(writer, ["의사", "환자"], lines, ["화자 1", "화자 2"]) == {"화자 1": "의사"}
 
 
 def test_backup_while_files_come_and_go(boss, svc, record, tmp_path, monkeypatch):

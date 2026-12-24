@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -237,17 +238,35 @@ def _merge(
 
 
 def guess_roles(writer: Writer, roles: Sequence[str], lines: Sequence[Line], speakers: Sequence[str]) -> dict[str, str]:
-    """Which speaker has which role. Only a suggestion: a person confirms it."""
+    """Which speaker has which role. Only a suggestion: a person confirms it.
+
+    Small models are right far more often when asked who has a role than which role a speaker has. A wrong role
+    ends up in the notes, so the question is put twice, in a different order, and only answers that agree count."""
+    opening = transcript(split(lines, min(writer.budget, 3000))[0])
+    first = _who(writer, roles, opening, speakers)
+    second = _who(writer, roles[::-1], opening, speakers[::-1]) if first else {}
+    return {s: r for s, r in first.items() if second.get(s) == r}
+
+
+def _who(writer: Writer, roles: Sequence[str], talk: str, speakers: Sequence[str]) -> dict[str, str]:
     schema = {
         "type": "object",
         "additionalProperties": False,
-        "required": list(speakers),
-        "properties": {s: {"type": "string", "enum": [*roles, "모름"]} for s in speakers},
+        "required": list(roles),
+        "properties": {
+            r: {"type": "array", "maxItems": len(speakers), "items": {"type": "string", "enum": list(speakers)}}
+            for r in roles
+        },
     }
-    opening = split(lines, min(writer.budget, 3000))[0]
-    prompt = f"다음 대화에서 각 화자의 역할을 고르세요. 확실하지 않으면 '모름'을 고르세요.\n\n{transcript(opening)}"
+    prompt = (
+        f"대화 기록입니다.\n\n{talk}\n\n이 대화에서 각 역할을 맡은 화자는 누구인가요?"
+        " 이 자리에 없는 역할은 빈 목록으로 두세요."
+    )
     answer = writer.ask(SYSTEM, prompt, schema)
-    return {s: r for s, r in answer.items() if s in speakers and r in roles}
+    found = [(s, r) for r in roles if isinstance(answer.get(r), list) for s in speakers if s in answer[r]]
+    times = Counter(s for s, _ in found)
+    # One speaker in two roles means that the model could not tell.
+    return {s: r for s, r in found if times[s] == 1}
 
 
 ANSWER_SCHEMA = {

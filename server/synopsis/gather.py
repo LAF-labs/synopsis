@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import math
-from collections import Counter
 from typing import Any
 
 from .config import local_time
 from .db import Database
 from .records import WORDS
-from .work import speaker_label
+from .work import speaker_label, speaker_names
 from .writer.notes import Line, pairs
 
 CANDIDATES = 120  # lines that are looked at more closely
@@ -64,13 +63,10 @@ def _lay_out(db: Database, hits: list[dict[str, Any]], budget: int) -> tuple[str
         if rid not in talks:
             record = db.one("SELECT id, title, gist, recorded_at FROM records WHERE id = ?", rid)
             rows = db.all("SELECT * FROM utterances WHERE record_id = ? AND hidden = 0 ORDER BY start_ms, id", rid)
-            speakers = db.all("SELECT idx, name, guess FROM speakers WHERE record_id = ?", rid)
-            guesses = Counter(s["guess"] for s in speakers)
-            names = {s["idx"]: s["name"] or (s["guess"] if guesses[s["guess"]] == 1 else "") for s in speakers}
             talks[rid] = {
                 "record": record,
                 "rows": rows,
-                "names": names,
+                "names": speaker_names(db, rid),
                 "at": {r["id"]: i for i, r in enumerate(rows)},
             }
             chosen[rid] = set()
