@@ -1,0 +1,29 @@
+---
+name: verify
+description: Run Synopsis end to end, with fake models or with the real ones, before calling a change done
+---
+
+# 확인하는 방법
+
+## 빠르게 (모델 없이, 약 2분)
+
+```bash
+.venv/bin/pytest                                  # 서버 전체
+cd web && npm run build && npm test               # 가짜 모델 서버를 켜고 브라우저로 처음부터 끝까지
+```
+
+- `npm test`는 `web/dist`를 시험한다. 화면을 고쳤으면 먼저 `npm run build`.
+- 클라우드처럼 Chromium이 이미 있으면 `CHROMIUM=/opt/pw-browsers/chromium npm test -- --trace off`.
+- 브라우저 시험은 가짜 마이크로 녹음하고, 연결을 끊었다 잇고, 외부로 나가는 요청이 있으면 실패한다.
+
+## 실제 모델로 (정리·전사·화자 구분을 건드렸을 때)
+
+1. `synopsis models`로 음성 모델을 받고, 언어 모델 서버를 켠다. 예: `llama-server -m 모델.gguf -c 16384 -np 1 --jinja --port 8080`
+2. `SYNOPSIS_DATA_DIR=/tmp/synopsis SYNOPSIS_INSECURE_HTTP=1 synopsis serve`를 켜고 브라우저에서 관리자를 만든다.
+3. `python scripts/evaluate.py --login 아이디 --password 비밀번호 examples/*.json`
+4. 대목 소제목, 외국어 번역(면담 양식 + 외국어 고르기), 여러 기록에 묻기, 확인한 줄로 만든 안내문도 한 번씩 만들어 읽는다.
+5. 나온 정리를 `examples/*.json`의 대본과 한 줄씩 견준다. 볼 것: 없는 말을 지어냈는지, 숫자와 부정이 맞는지, 경고가 엉뚱한 줄에 붙었는지.
+
+## 눈으로 볼 것
+
+1440px와 390px, 밝은 화면과 어두운 화면, 글자 ‘아주 크게’에서 목록, 녹음, 기록 화면을 캡처해 직접 본다. `/design`에서 부품을 한꺼번에 볼 수 있다.

@@ -1,0 +1,164 @@
+import asyncio
+import itertools
+import socket
+
+import numpy as np
+import pytest
+from synopsis import config, netguard
+from synopsis.config import Config, local_time
+from synopsis.export import mask
+from synopsis.relay import open_way
+from synopsis.speech.asr import clean
+from synopsis.speech.diarize import FRAME_MS, join_alike, segments, speech_map
+from synopsis.writer.llm import Writer, WriterError
+from synopsis.writer.notes import Line, _relevant, split, tidy
+
+
+@pytest.fixture(autouse=True)
+def fresh_config():
+    yield
+    config.reset()
+
+
+@pytest.mark.parametrize(
+    "url", ["http://127.0.0.1:8080/v1", "http://10.0.0.5/v1", "http://192.168.0.9:9000", "http://[::1]:80"]
+)
+def test_private_servers_are_allowed(url):
+    assert netguard.require_private(url) == url
+
+
+@pytest.mark.parametrize("url", ["https://8.8.8.8/v1", "http://[2001:4860:4860::8888]/", "http://0.0.0.0/"])
+def test_public_servers_are_refused(url):
+    with pytest.raises(netguard.PublicAddressError):
+        netguard.require_private(url)
+
+
+def test_public_servers_need_a_decision(monkeypatch):
+    monkeypatch.setenv("SYNOPSIS_ALLOW_PUBLIC_MODELS", "1")
+    config.reset()
+    assert netguard.require_private("https://8.8.8.8/v1")
+
+
+def test_invented_sentences_are_dropped_only_when_short():
+    assert clean("시청해 주셔서 감사합니다.", 1.2) == ""
+    assert clean("시청해 주셔서 감사합니다.", 6) != ""
+    assert clean(" ... ", 9) == ""
+    assert clean("네, 감사합니다.", 1) == "네, 감사합니다."
+
+
+def test_lost_speech_goes_to_the_nearest_speaker():
+    floor = speech_map([(0, 1000, 0), (3000, 4000, 1)], [(0, 1400), (2600, 4000)], 4000)
+    assert floor[1300 // FRAME_MS] == 0
+    assert floor[2700 // FRAME_MS] == 1
+    assert floor[2000 // FRAME_MS] == -1
+
+
+def test_the_floor_stays_with_whoever_was_speaking():
+    floor = speech_map([(0, 2000, 0), (1000, 3000, 1)], [], 3000)
+    assert floor[1500 // FRAME_MS] == 0 and floor[2500 // FRAME_MS] == 1
+
+
+def test_long_speech_is_cut_at_a_quiet_moment():
+    floor = np.zeros(60_000 // FRAME_MS, np.int16)
+    energy = np.ones(len(floor))
+    energy[20_000 // FRAME_MS] = 0
+    parts = segments(floor, energy)
+    assert parts[0] == (0, 20_000, 0)
+    assert all(b - a <= 28_000 for a, b, _ in parts)
+    assert parts[-1][1] == 60_000
+    assert all(x[1] == y[0] for x, y in itertools.pairwise(parts))
+
+
+def test_blips_do_not_make_turns():
+    floor = np.zeros(200, np.int16)
+    floor[100:105] = 1
+    assert segments(floor, np.ones(200)) == [(0, 200 * FRAME_MS, 0)]
+
+
+def test_long_talks_are_split_with_overlap():
+    lines = [Line(i, "화자 1", "가나다라마바사" * 10) for i in range(1, 101)]
+    parts = split(lines, 2000)
+    assert len(parts) > 1
+    assert {x.number for p in parts for x in p} == set(range(1, 101))
+    assert parts[1][0].number == parts[0][-3].number
+
+
+def test_long_talks_are_searched_for_the_question():
+    lines = [Line(i, "A", "다른 이야기를 길게 하고 있습니다") for i in range(1, 400)]
+    lines[250] = Line(251, "B", "보증금은 이억 삼천만 원입니다")
+    assert 251 in {x.number for x in _relevant(lines, "보증금이 얼마인가요?", 1000)}
+
+
+@pytest.mark.parametrize(
+    ("text", "hidden"),
+    [
+        ("900101-1234567", "[주민등록번호]"),
+        ("900101 1234567", "[주민등록번호]"),
+        ("9001011234567", "[주민등록번호]"),
+        ("010 1234 5678", "[휴대전화]"),
+        ("02-123-4567", "[전화번호]"),
+        ("1234-5678-9012-3456", "[카드번호]"),
+        ("a.b@mail.co.kr", "[이메일]"),
+        ("110-234-567890", "[계좌번호]"),
+        ("공일공 일이삼사 오육칠팔", "[숫자]"),
+    ],
+)
+def test_masks(text, hidden):
+    assert mask(f"제 것은 {text} 입니다") == f"제 것은 {hidden} 입니다"
+
+
+@pytest.mark.parametrize("text", ["혈압 105/65", "2026-12-23", "230,000,000원", "10mg에서 5mg", "이억 삼천만 원"])
+def test_leaves_other_numbers(text):
+    assert mask(text) == text
+
+
+def test_tidy_joins_numbers_and_units():
+    assert tidy("보증금 2 억 3 천 만 원, 2 주 뒤") == "보증금 2억 3천만 원, 2주 뒤"
+    assert tidy("암로디핀 10 mg 유지, 화자 1 확인") == "암로디핀 10mg 유지, 화자 1 확인"
+
+
+def test_voices_are_joined_down_to_the_number_of_people():
+    turns = [(0, 5000, 0), (5000, 9000, 1), (9000, 10000, 2), (10000, 12000, 0)]
+    voices = {0: np.array([1.0, 0.0]), 1: np.array([0.0, 1.0]), 2: np.array([0.1, 0.99])}
+    assert join_alike(turns, voices, 2) == [(0, 5000, 0), (5000, 9000, 1), (9000, 10000, 1), (10000, 12000, 0)]
+    assert {t[2] for t in join_alike(turns, voices, 1)} == {0}
+
+
+def test_papers_carry_the_local_time():
+    assert local_time(1772494200).strftime("%m-%d %H:%M") == "03-03 08:30"  # 2 March, 23:30 UTC
+
+
+def test_a_writer_that_cannot_be_found_is_a_writer_problem(monkeypatch):
+    monkeypatch.setattr(
+        "synopsis.netguard.socket.getaddrinfo", lambda *_, **__: (_ for _ in ()).throw(socket.gaierror())
+    )
+    with pytest.raises(WriterError):
+        Writer(Config(llm_url="http://writer:8080/v1")).ask("", "", {})
+
+
+def test_a_cough_does_not_push_two_people_together():
+    turns = [(0, 60_000, 0), (60_000, 60_200, 2), (60_200, 110_000, 1)]
+    voices = {0: np.array([1.0, 0.0]), 1: np.array([0.25, 0.97]), 2: np.zeros(2)}
+    joined = join_alike(turns, voices, 2)
+    assert {joined[0][2], joined[2][2]} == {0, 1}
+
+
+def test_the_relay_opens_only_to_private_servers():
+    async def ask(server: str) -> bytes:
+        async def answer(reader, writer):
+            writer.write(b"hello " + await reader.readexactly(2))
+            writer.close()
+
+        far = await asyncio.start_server(answer, "127.0.0.1", 0)
+        port = far.sockets[0].getsockname()[1]
+        way = await open_way(0, server.format(port=port), "127.0.0.1")
+        reader, writer = await asyncio.open_connection("127.0.0.1", way.sockets[0].getsockname()[1])
+        writer.write(b"hi")
+        got = await asyncio.wait_for(reader.read(), 5)
+        writer.close()
+        way.close()
+        far.close()
+        return got
+
+    assert asyncio.run(ask("127.0.0.1:{port}")) == b"hello hi"
+    assert asyncio.run(ask("8.8.8.8:{port}")) == b""

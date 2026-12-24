@@ -1,0 +1,24 @@
+Synopsis
+Copyright 2026 LAF Labs
+
+This product is licensed under the Apache License 2.0 (see LICENSE).
+
+Models are not part of this repository. `synopsis models` downloads them from the releases of
+sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx). Their own licences apply:
+
+  OpenAI Whisper large-v3-turbo    MIT
+  Qwen3-ASR 0.6B (optional)        Apache-2.0
+  Silero VAD                       MIT
+  NVIDIA Nemotron 3 Diarization    OpenMDW-1.1
+  pyannote segmentation 3.0        MIT
+  3D-Speaker ERes2Net              Apache-2.0
+
+The language model is chosen by whoever installs Synopsis. Check its licence.
+
+Fonts, bundled into the built page under the SIL Open Font License 1.1:
+
+  IBM Plex Sans KR                 Copyright IBM Corp.
+  Noto Serif KR                    Copyright Adobe
+
+The recordings in examples/ are synthetic voices made with Supertonic 3 from scripts written for
+this project. No real person, patient or client appears in them.

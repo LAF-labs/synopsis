@@ -1,0 +1,483 @@
+"""The background work: audio to transcript, transcript to note, and nightly clean-up.
+
+Jobs are rows in the database, so work that a restart interrupts starts again by itself.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from collections import Counter
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+
+from . import audit
+from .audio import RATE, AudioError, decode, encode_mp3, to_float
+from .db import dumps, now
+from .records import FAILED, READY, WORKING, Store, correct
+from .speech.asr import Desk
+from .speech.diarize import Turn, frame_energy, make_diarizer, segments, speech_map
+from .speech.vad import voiced
+from .writer.llm import Writer, WriterError
+from .writer.notes import Line, Note, guess_roles, write_note
+from .writer.passages import Passage, find_passages
+from .writer.translate import BATCH as FEW
+from .writer.translate import korean, translate
+
+log = logging.getLogger("synopsis")
+UNCHECKED = "정리에서 확인한 줄이 없습니다. 상대에게 줄 문서는 사람이 확인한 줄로만 만듭니다."
+REST = 10  # seconds before a queue goes on after trouble
+PAD_MS = 120  # the ends of words are easily cut off
+
+
+def speaker_label(index: int | None, names: dict[int, str]) -> str:
+    if index is None:  # not told apart yet, while recording
+        return "말한 사람"
+    return names.get(index) or f"화자 {index + 1}"
+
+
+def _words(row: dict[str, Any]) -> str:
+    foreign = row["translated"] and not korean(row["text"])
+    return f"{row['text']} (번역: {row['translated']})" if foreign else row["text"]
+
+
+def checked_lines(store: Store, record_id: str) -> tuple[list[Line], dict[int, list[int]]]:
+    """The lines of the note that a person has approved, and the utterances behind each."""
+    form = json.loads(store.db.value("SELECT template FROM records WHERE id = ?", record_id))
+    titles = {s["key"]: s["title"] for s in form["sections"]}
+    items = [i for i in store.items(record_id) if i["sheet"] == 0 and i["checked_at"]]
+    lines = []
+    for n, i in enumerate(items, 1):
+        who, due, when = (i["extra"].get(k, "") for k in ("who", "due", "when"))
+        text = " ".join(
+            filter(None, [when and f"{when}:", i["text"], who and f"(맡은 사람: {who})", due and f"(기한: {due})"])
+        )
+        lines.append(Line(n, titles.get(i["section"], ""), text))
+    return lines, {n: i["cites"] for n, i in enumerate(items, 1)}
+
+
+def transcript_lines(store: Store, record_id: str, guesses: bool = True) -> tuple[list[Line], dict[int, int]]:
+    """Numbered lines for the writer, and the utterance behind each number."""
+    speakers = store.db.all("SELECT * FROM speakers WHERE record_id = ?", record_id)
+    same = Counter(r["guess"] for r in speakers)
+    # A guessed role reads better than a number, as long as it points to one person.
+    names = {r["idx"]: r["name"] or (r["guess"] if guesses and same[r["guess"]] == 1 else "") for r in speakers}
+    rows = store.db.all("SELECT * FROM utterances WHERE record_id = ? AND hidden = 0 ORDER BY start_ms, id", record_id)
+    flags = [
+        r["at_ms"] for r in store.db.all("SELECT at_ms FROM notes WHERE record_id = ? AND kind = 'flag'", record_id)
+    ]
+    # A mark is pressed a moment after the words that prompted it.
+    marked = [any(r["start_ms"] <= f <= r["end_ms"] + 6000 for f in flags) for r in rows]
+    lines = [
+        Line(n, speaker_label(r["speaker"], names), _words(r), m)
+        for n, (r, m) in enumerate(zip(rows, marked, strict=True), 1)
+    ]
+    return lines, {n: r["id"] for n, r in enumerate(rows, 1)}
+
+
+def points_of(passage: Passage, ids: dict[int, int]) -> list[dict[str, Any]]:
+    return [{"text": p.text, "cites": [ids[c] for c in p.cites], "flags": p.flags} for p in passage.points]
+
+
+def save_passage(con: Any, record_id: str, start_ms: int, passage: Passage, ids: dict[int, int]) -> dict[str, Any]:
+    points = points_of(passage, ids)
+    row = con.execute(
+        "INSERT INTO passages (record_id, start_ms, title, points) VALUES (?,?,?,?)",
+        (record_id, start_ms, passage.title, dumps(points)),
+    ).lastrowid
+    return {"id": row, "start_ms": start_ms, "title": passage.title, "points": points}
+
+
+class Outdated(Exception):
+    """The transcript was made anew while this was being written."""
+
+
+class Workers:
+    """Two lines of work, one thread each. The writer does what people wait for first."""
+
+    KINDS = {"speech": ("speech",), "writing": ("note", "sheet", "translation", "passages")}  # noqa: RUF012
+
+    def __init__(self, store: Store, desk: Desk, writer: Writer):
+        self.store, self.desk, self.writer = store, desk, writer
+        self._wake = {name: threading.Event() for name in self.KINDS}
+        self._stop = threading.Event()
+
+    def start(self) -> None:
+        for name in self.KINDS:
+            threading.Thread(target=self._loop, args=(name,), name=f"work-{name}", daemon=True).start()
+        threading.Thread(target=self._sweep_loop, name="sweep", daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        for event in self._wake.values():
+            event.set()
+
+    def add(self, record_id: str, kind: str, sheet: int = 0) -> None:
+        with self.store.db.write() as con:
+            if kind == "speech":  # everything else would be about words that are about to go
+                con.execute("DELETE FROM jobs WHERE record_id = ?", (record_id,))
+            con.execute("DELETE FROM jobs WHERE record_id = ? AND kind = ? AND sheet = ?", (record_id, kind, sheet))
+            con.execute(
+                "INSERT INTO jobs (record_id, kind, sheet, created_at) VALUES (?,?,?,?)",
+                (record_id, kind, sheet, now()),
+            )
+        if kind in ("speech", "note"):
+            step = "queued" if kind == "speech" else "note_queued"
+            self.store.touch(record_id, status=WORKING, step=step, progress=0, error="")
+        self._wake["speech" if kind == "speech" else "writing"].set()
+
+    def _loop(self, name: str) -> None:
+        while not self._stop.is_set():
+            try:
+                self._work(name)
+            except Exception:  # a full disk, for example: whatever it is, it must not end the thread
+                log.exception("The %s queue stumbled", name)
+                self._stop.wait(REST)
+
+    def _work(self, name: str) -> None:
+        db, kinds = self.store.db, self.KINDS[name]
+        order = " ".join(f"WHEN '{kind}' THEN {n}" for n, kind in enumerate(kinds))
+        marks = ",".join("?" * len(kinds))
+        while not self._stop.is_set():
+            row = db.one(
+                f"SELECT * FROM jobs WHERE kind IN ({marks}) ORDER BY CASE kind {order} END, id LIMIT 1", *kinds
+            )
+            if not row:
+                self._wake[name].wait(timeout=30)
+                self._wake[name].clear()
+                continue
+            db.run("UPDATE jobs SET tries = tries + 1 WHERE id = ?", row["id"])
+            error = ""
+            try:
+                if row["tries"] >= 3:
+                    raise RuntimeError("처리 중에 서버가 여러 번 멈췄습니다. 관리자에게 알려 주세요.")
+                self._do(row)
+            except Outdated:
+                pass
+            except (AudioError, WriterError) as e:
+                error = str(e)
+            except Exception as e:
+                # Never the text of a talk: the log is not encrypted.
+                log.error("%s failed for record %s: %s", row["kind"], row["record_id"], type(e).__name__, exc_info=True)
+                error = str(e) if isinstance(e, RuntimeError | FileNotFoundError) else "처리하지 못했습니다."
+            if error and db.value("SELECT 1 FROM jobs WHERE id = ?", row["id"]):  # not asked for anew meanwhile
+                self._failed(row, error)
+            db.run("DELETE FROM jobs WHERE id = ?", row["id"])
+
+    def _do(self, job: dict[str, Any]) -> None:
+        record = self.store.db.one("SELECT * FROM records WHERE id = ?", job["record_id"])
+        {
+            "speech": self.speech,
+            "note": self.note,
+            "sheet": self.sheet,
+            "translation": self.translation,
+            "passages": self.passages,
+        }[job["kind"]](record, job)
+
+    def _failed(self, job: dict[str, Any], error: str) -> None:
+        kind = job["kind"]
+        if kind == "sheet":
+            self.store.db.run("UPDATE sheets SET error = ? WHERE id = ?", error, job["sheet"])
+        elif kind in ("speech", "note") and self.store.db.value("SELECT 1 FROM records WHERE id = ?", job["record_id"]):
+            # A missing note does not make the transcript unusable.
+            status = READY if kind == "note" else FAILED
+            self.store.touch(job["record_id"], status=status, step=kind, error=error)
+        # Headings and translations are extras: the record is complete without them.
+
+    def _still(self, con: Any, job: dict[str, Any]) -> None:
+        if not con.execute("SELECT 1 FROM jobs WHERE id = ?", (job["id"],)).fetchone():
+            raise Outdated
+
+    def _progress(self, record_id: str, step: str) -> Callable[[float], None]:
+        last = -1.0
+
+        def report(value: float) -> None:
+            nonlocal last
+            if value - last >= 0.02 or value >= 1:
+                last = value
+                self.store.db.run(
+                    "UPDATE records SET step = ?, progress = ? WHERE id = ?", step, min(1.0, value), record_id
+                )
+
+        report(0.0)
+        return report
+
+    # ---- audio to transcript
+
+    def _samples(self, record: dict[str, Any]) -> np.ndarray:
+        rid = record["id"]
+        if self.store.has_file(rid, "live"):
+            with self.store.sealed(record, "live") as f:
+                return np.frombuffer(b"".join(f.read()), np.int16)
+        name = "upload" if self.store.has_file(rid, "upload") else "play"
+        if not self.store.has_file(rid, name):
+            raise AudioError("음성이 남아 있지 않아 다시 받아쓸 수 없습니다.")
+        with self.store.sealed(record, name) as f:
+            return decode(f.read())
+
+    def speech(self, record: dict[str, Any], _: dict[str, Any]) -> None:
+        store, rid, cfg = self.store, record["id"], self.store.cfg
+        self._progress(rid, "decode")
+        samples = self._samples(record)
+        length_ms = len(samples) * 1000 // RATE
+        if length_ms < 500:
+            raise AudioError("녹음이 너무 짧습니다.")
+        store.touch(rid, duration_ms=length_ms)
+        sound = to_float(samples)
+
+        report = self._progress(rid, "speakers")
+        heard = voiced(cfg, sound)
+        if not heard:
+            raise AudioError("말소리를 찾지 못했습니다. 마이크가 꺼져 있지 않았는지 확인해 주세요.")
+        turns: list[Turn] = make_diarizer(cfg).turns(sound, record["speakers_hint"], report)
+        parts = segments(speech_map(turns, heard, length_ms), frame_energy(sound))
+
+        report = self._progress(rid, "words")
+        words = [t["word"] for t in store.terms()]
+        fixes = store.corrections()
+        waiting = []
+        for start, end, speaker in parts:
+            a, b = max(0, start - PAD_MS), min(length_ms, end + PAD_MS)
+            piece = sound[a * RATE // 1000 : b * RATE // 1000]
+            waiting.append(
+                (start, end, speaker, self.desk.submit(piece, words, other_language=record["other_language"]))
+            )
+        rows, order = [], {}
+        for n, (start, end, speaker, future) in enumerate(waiting, 1):
+            text = correct(future.result(), fixes)
+            if text:
+                rows.append((rid, start, end, order.setdefault(speaker, len(order)), text, text))
+            report(n / len(waiting))
+        if not rows:
+            raise AudioError("알아들을 수 있는 말이 없었습니다.")
+
+        report = self._progress(rid, "save")
+        if not store.has_file(rid, "play"):
+            temporary = "play.new"
+            store.drop_file(rid, temporary)
+            with store.sealed(record, temporary, create=True) as f:
+                for chunk in encode_mp3(samples):
+                    f.append(chunk)
+                f.sync()
+            store._path(rid, temporary).rename(store._path(rid, "play"))
+        with store.db.write() as con:
+            before = {
+                r["id"]: (r["start_ms"], r["end_ms"])
+                for r in store.db.all("SELECT id, start_ms, end_ms FROM utterances WHERE record_id = ?", rid)
+            }
+            for table in ("utterances", "items", "speakers", "passages"):
+                con.execute(f"DELETE FROM {table} WHERE record_id = ?", (rid,))
+            con.executemany(
+                "INSERT INTO utterances (record_id, start_ms, end_ms, speaker, text, heard) VALUES (?,?,?,?,?,?)", rows
+            )
+            con.executemany("INSERT INTO speakers (record_id, idx) VALUES (?,?)", [(rid, i) for i in order.values()])
+            self._cite_anew(con, rid, before)
+            con.execute("UPDATE records SET audio = 'kept', stale = 0, gist = '' WHERE id = ?", (rid,))
+        store.drop_file(rid, "live")
+        store.drop_file(rid, "upload")
+        self.add(rid, "note")
+        for sheet in store.db.all("SELECT id FROM sheets WHERE record_id = ?", rid):
+            self.add(rid, "sheet", sheet["id"])
+        self.add(rid, "passages")
+
+    def _cite_anew(self, con: Any, rid: str, before: dict[int, tuple[int, int]]) -> None:
+        """Answers given earlier, often while recording, point to words that now have other numbers."""
+        after = self.store.db.all("SELECT id, start_ms, end_ms FROM utterances WHERE record_id = ?", rid)
+
+        def same(old: int) -> list[int]:
+            if old not in before:
+                return []
+            a, b = before[old]
+            shared = {u["id"]: min(b, u["end_ms"]) - max(a, u["start_ms"]) for u in after}
+            shortest = {u["id"]: min(b - a, u["end_ms"] - u["start_ms"]) for u in after}
+            return [i for i, ms in shared.items() if ms > 0 and ms * 2 >= shortest[i]]
+
+        for q in self.store.db.all("SELECT id, answer FROM questions WHERE record_id = ?", rid):
+            answer = json.loads(q["answer"])
+            for line in answer:
+                line["cites"] = sorted({new for old in line["cites"] for new in same(old)})
+            con.execute("UPDATE questions SET answer = ? WHERE id = ?", (dumps(answer), q["id"]))
+
+    # ---- transcript to note
+
+    def note(self, record: dict[str, Any], job: dict[str, Any]) -> None:
+        store, rid = self.store, record["id"]
+        if record["other_language"]:
+            self._translate(record, job, self._progress(rid, "translate"))
+        report = self._progress(rid, "note")
+        form = json.loads(record["template"])
+        self._guess(rid, form, transcript_lines(store, rid, guesses=False)[0])
+        note, ids = self._write(record, form, report)
+        with store.db.write() as con:
+            self._still(con, job)
+            self._save_items(con, rid, 0, note, ids)
+            con.execute(
+                "UPDATE records SET gist = ?, stale = 0, status = ?, step = '', progress = 1, error = '',"
+                " title = CASE WHEN titled = 0 AND ? != '' THEN ? ELSE title END, updated_at = ? WHERE id = ?",
+                (note.gist, READY, note.title, note.title, now(), rid),
+            )
+
+    def sheet(self, record: dict[str, Any], job: dict[str, Any]) -> None:
+        """Another paper from the same talk."""
+        number = job["sheet"]
+        form = self.store.db.value("SELECT template FROM sheets WHERE id = ?", number)
+        if not form:
+            raise Outdated
+        note, ids = self._write(record, json.loads(form), another=True)
+        with self.store.db.write() as con:
+            self._still(con, job)
+            self._save_items(con, record["id"], number, note, ids)
+            con.execute("UPDATE sheets SET gist = ?, stale = 0, error = '' WHERE id = ?", (note.gist, number))
+
+    def _write(
+        self,
+        record: dict[str, Any],
+        form: dict[str, Any],
+        report: Callable[[float], None] = lambda _: None,
+        another: bool = False,
+    ) -> tuple[Note, dict[int, list[int]]]:
+        store, rid = self.store, record["id"]
+        # What leaves the house is made only from lines that a person has approved.
+        from_note = another and form["tone"] == "letter"
+        if from_note:
+            lines, behind = checked_lines(store, rid)
+            if not lines:
+                raise WriterError(UNCHECKED)
+        else:
+            lines, ids = transcript_lines(store, rid)
+            behind = {n: [i] for n, i in ids.items()}
+        memos = store.db.all("SELECT text FROM notes WHERE record_id = ? AND kind = 'memo' ORDER BY at_ms", rid)
+        folders = store.db.all(
+            "SELECT f.about FROM folders f JOIN folder_records r ON r.folder_id = f.id WHERE r.record_id = ?", rid
+        )
+        note = write_note(
+            self.writer,
+            form["sections"],
+            lines,
+            context="\n".join(filter(None, [record["context"], *(f["about"] for f in folders)])),
+            memos=[m["text"] for m in memos],
+            terms=[t["word"] for t in store.terms()],
+            tone=form["tone"],
+            from_note=from_note,
+            progress=report,
+        )
+        return note, behind
+
+    def _save_items(self, con: Any, rid: str, sheet: int, note: Note, behind: dict[int, list[int]]) -> None:
+        # Lines that a person wrote or changed stay as they are.
+        mine = "record_id = ? AND sheet = ?"
+        kept = {
+            (r["section"], r["text"])
+            for r in self.store.db.all(f"SELECT section, text FROM items WHERE {mine} AND edited = 1", rid, sheet)
+        }
+        con.execute(f"DELETE FROM items WHERE {mine} AND edited = 0", (rid, sheet))
+        con.executemany(
+            "INSERT INTO items (record_id, sheet, section, pos, text, extra, cites, flags) VALUES (?,?,?,?,?,?,?,?)",
+            [
+                (
+                    rid,
+                    sheet,
+                    i.section,
+                    pos,
+                    i.text,
+                    dumps(i.extra),
+                    dumps(sorted({u for c in i.cites for u in behind[c]})),
+                    dumps(i.flags),
+                )
+                for pos, i in enumerate(note.items)
+                if (i.section, i.text) not in kept
+            ],
+        )
+
+    def passages(self, record: dict[str, Any], job: dict[str, Any]) -> None:
+        store, rid = self.store, record["id"]
+        lines, ids = transcript_lines(store, rid)
+        if len(lines) < 6:
+            return
+        start = {
+            r["id"]: r["start_ms"] for r in store.db.all("SELECT id, start_ms FROM utterances WHERE record_id = ?", rid)
+        }
+        found = find_passages(self.writer, lines)
+        with store.db.write() as con:
+            self._still(con, job)
+            con.execute("DELETE FROM passages WHERE record_id = ?", (rid,))
+            for p in found:
+                save_passage(con, rid, start[ids[p.first]], p, ids)
+
+    def translation(self, record: dict[str, Any], job: dict[str, Any]) -> None:
+        self._translate(record, job)
+
+    def _translate(
+        self, record: dict[str, Any], job: dict[str, Any], report: Callable[[float], None] = lambda _: None
+    ) -> None:
+        """Every line that has no translation yet."""
+        db = self.store.db
+        rows = db.all(
+            "SELECT * FROM utterances WHERE record_id = ? AND translated = '' ORDER BY start_ms", record["id"]
+        )
+        for i in range(0, len(rows), FEW):
+            some = {r["id"]: r["text"] for r in rows[i : i + FEW]}
+            done = translate(self.writer, [Line(n, "", text) for n, text in some.items()], record["other_language"])
+            with db.write() as con:
+                self._still(con, job)
+                for n, text in done.items():
+                    con.execute("UPDATE utterances SET translated = ? WHERE id = ? AND text = ?", (text, n, some[n]))
+            report((i + FEW) / len(rows))
+
+    def _guess(self, rid: str, form: dict[str, Any], lines: list[Line]) -> None:
+        unnamed = self.store.db.all("SELECT idx FROM speakers WHERE record_id = ? AND name = ''", rid)
+        if not form["roles"] or not unnamed or not lines:
+            return
+        labels = {f"화자 {r['idx'] + 1}": r["idx"] for r in unnamed}
+        guesses = guess_roles(self.writer, form["roles"], lines, list(labels))
+        for label, role in guesses.items():
+            self.store.db.run("UPDATE speakers SET guess = ? WHERE record_id = ? AND idx = ?", role, rid, labels[label])
+
+    # ---- clean-up
+
+    def _sweep_loop(self) -> None:
+        while not self._stop.wait(5):
+            try:
+                self.sweep()
+            except Exception:
+                log.exception("Clean-up failed")
+            if self._stop.wait(3600):
+                return
+
+    def sweep(self) -> None:
+        """Apply the storage periods the administrator chose. They count from the day a talk came in: the
+        recording may be much older."""
+        db, days = self.store.db, self.store.settings()
+        old = lambda key: now() - days[key] * 86400  # noqa: E731
+        for r in db.all("SELECT id FROM records WHERE deleted_at < ?", old("trash_days")):
+            self._clean(r["id"], "record_delete", "휴지통 보관 기간 지남")
+        idle = "status NOT IN ('working', 'recording')"
+        if days["record_days"]:
+            for r in db.all(f"SELECT id FROM records WHERE created_at < ? AND {idle}", old("record_days")):
+                self._clean(r["id"], "record_delete", "기록 보관 기간 지남")
+        if days["audio_days"]:
+            for r in db.all(
+                f"SELECT id, status FROM records WHERE created_at < ? AND audio != 'deleted' AND {idle}",
+                old("audio_days"),
+            ):
+                self._clean(r["id"], "audio_delete", "음성 보관 기간 지남")
+                if r["status"] != READY:  # never written down, and now it cannot be
+                    self.store.touch(r["id"], status=FAILED, error="처리하지 못한 채 음성 보관 기간이 지났습니다.")
+        # Translations that failed, because the writer was away for example
+        for r in db.all(
+            "SELECT id FROM records r WHERE other_language != '' AND status = 'ready' AND updated_at > ?"
+            " AND EXISTS (SELECT 1 FROM utterances u WHERE u.record_id = r.id AND u.translated = '')",
+            now() - 86400,
+        ):
+            self.add(r["id"], "translation")
+        db.run("DELETE FROM sessions WHERE seen_at < ?", now() - self.store.cfg.session_hours * 3600)
+
+    def _clean(self, record_id: str, action: str, why: str) -> None:
+        try:
+            (self.store.destroy if action == "record_delete" else self.store.drop_audio)(record_id)
+            audit.log(self.store.db, None, action, record_id, why)
+        except Exception:  # one stubborn record must not keep the others
+            log.exception("Could not clean up record %s", record_id)

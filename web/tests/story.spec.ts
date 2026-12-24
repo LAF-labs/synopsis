@@ -1,0 +1,320 @@
+import { readFileSync } from "node:fs";
+import { type Page, expect, test } from "@playwright/test";
+
+test.describe.configure({ mode: "serial" }); // the first test makes the account the others use
+
+const PASSWORD = "correct horse 7";
+const SOUND = new URL("../../examples/clinic.mp3", import.meta.url).pathname;
+
+/** Nothing on any page may ask another host for anything, or break a rule of the security policy. */
+test.beforeEach(async ({ page, baseURL }) => {
+  const own = new URL(baseURL ?? "").host;
+  page.on("request", (r) => {
+    const url = new URL(r.url());
+    if (!["blob:", "data:"].includes(url.protocol)) expect(url.host).toBe(own);
+  });
+  page.on("console", (m) => expect(m.text()).not.toContain("Content Security Policy"));
+  page.on("pageerror", (e) => {
+    throw e;
+  });
+});
+
+async function signIn(page: Page, login = "boss", password = PASSWORD) {
+  await page.goto("/");
+  await page.getByLabel("아이디").fill(login);
+  await page.getByLabel("비밀번호").fill(password);
+  await page.getByRole("button", { name: "로그인" }).click();
+  await expect(page.getByRole("heading", { name: "지난 기록" })).toBeVisible();
+}
+
+test("the first visitor sets the place up", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("기관 이름").fill("라프의원");
+  await page.getByLabel("이름", { exact: true }).fill("김원장");
+  await page.getByLabel("아이디").fill("boss");
+  await page.getByLabel("비밀번호", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "관리자 계정 만들기" }).click();
+  await expect(page.getByText("아직 기록이 없습니다.")).toBeVisible();
+});
+
+test("record a talk, see it written down, trace a line back @phone", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("link", { name: /^회의/ }).click();
+  await page.getByRole("button", { name: "녹음 시작" }).click();
+  await expect(page.getByText("녹음한다고 알린 뒤")).toBeVisible(); // consent comes first
+  await page.getByText("참석한 사람 모두에게").click();
+  await page.getByRole("button", { name: "녹음 시작" }).click();
+  await expect(page.getByText("녹음 중", { exact: true })).toBeVisible();
+  await expect(page.locator(".talk .line").first()).toBeVisible({ timeout: 15_000 });
+
+  await page.getByLabel("질문").fill("언제 출시하나요?"); // asking works while the talk goes on
+  await page.getByRole("button", { name: "묻기" }).click();
+  await expect(page.locator(".answer")).toContainText("1월 12일에 출시하기로 함");
+  await page.getByLabel("메모", { exact: true }).fill("가격은 다시 확인");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".margin-note")).toContainText("가격은 다시 확인");
+  await page.getByRole("button", { name: "화면 가리기" }).click();
+  await expect(page.getByRole("dialog", { name: "화면을 가렸습니다" })).toBeVisible();
+  await page.getByRole("button", { name: "다시 보기" }).click();
+  await page.getByRole("button", { name: "잠시 멈춤" }).click();
+  const time = await page.getByRole("timer").textContent();
+  await page.waitForTimeout(1200);
+  expect(await page.getByRole("timer").textContent()).toBe(time);
+  await page.getByRole("button", { name: "이어서 녹음" }).click();
+  await page.waitForTimeout(6000);
+  await page.getByRole("button", { name: "녹음 끝내기" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "녹음 끝내기" }).click();
+
+  const line = page.locator(".item .text").first();
+  await expect(line).toBeVisible({ timeout: 20_000 });
+  await line.click();
+  await expect(page.locator(".line.lit")).toHaveCount(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("a microphone that drops out can be picked up again", async ({ page }) => {
+  await page.addInitScript(() => {
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    navigator.mediaDevices.getUserMedia = async (wish) => {
+      const stream = await open(wish);
+      Object.assign(window, { unplug: () => stream.getAudioTracks()[0]?.dispatchEvent(new Event("ended")) });
+      return stream;
+    };
+  });
+  await signIn(page);
+  await page.getByRole("link", { name: /^회의/ }).click();
+  await page.getByText("참석한 사람 모두에게").click();
+  await page.getByRole("button", { name: "녹음 시작" }).click();
+  await expect(page.getByRole("timer")).toHaveText("00:02");
+  await page.evaluate("unplug()");
+  await expect(page.getByText("마이크가 빠졌습니다.")).toBeVisible();
+  await page.getByRole("button", { name: "이어서 녹음" }).click();
+  await expect(page.getByRole("timer")).toHaveText("00:05");
+  await expect(page.getByText("녹음 중", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "녹음 끝내기" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "녹음 끝내기" }).click();
+  await expect(page.locator(".line").first()).toBeVisible({ timeout: 20_000 });
+});
+
+test("a lost connection loses no sound", async ({ page }) => {
+  let cut = false;
+  let line: { close: () => Promise<void> } | undefined;
+  await page.routeWebSocket(/\/live$/, (here) => {
+    if (cut) return void here.close();
+    here.connectToServer();
+    line = here;
+  });
+  await signIn(page);
+  await page.getByRole("link", { name: /^회의/ }).click();
+  await page.getByText("참석한 사람 모두에게").click();
+  await page.getByRole("button", { name: "녹음 시작" }).click();
+  await expect(page.locator(".talk .line").first()).toBeVisible({ timeout: 15_000 });
+  cut = true;
+  await line?.close();
+  await expect(page.getByText("서버와 연결이 끊겼습니다.")).toBeVisible();
+  await page.waitForTimeout(3000);
+  cut = false;
+  await expect(page.getByText("서버와 연결이 끊겼습니다.")).toBeHidden({ timeout: 12_000 });
+  await page.getByRole("button", { name: "녹음 끝내기" }).click();
+  const shown = await page.getByRole("timer").textContent();
+  await page.getByRole("dialog").getByRole("button", { name: "녹음 끝내기" }).click();
+  await expect(page.locator(".item").first()).toBeVisible({ timeout: 20_000 });
+  const id = new URL(page.url()).pathname.split("/").pop();
+  const record = await (await page.request.get(`/api/records/${id}`)).json();
+  const [minutes, seconds] = (shown ?? "").split(":").map(Number);
+  expect(record.duration_ms / 1000).toBeGreaterThanOrEqual((minutes ?? 0) * 60 + (seconds ?? 0));
+});
+
+test("upload, correct, approve, ask and take out @phone", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("link", { name: /^진료/ }).click();
+  await page.getByLabel("녹음 파일 올리기").check();
+  await page.locator("input[type=file]").setInputFiles(SOUND);
+  await page.getByText("참석한 사람 모두에게").click();
+  await page.getByRole("button", { name: "올리고 받아쓰기" }).click();
+  await expect(page.locator(".item").first()).toBeVisible({ timeout: 30_000 });
+
+  const talk = page.getByRole("tab", { name: "원문" });
+  const phone = await talk.isVisible();
+  if (phone) await talk.click();
+  await page.getByRole("button", { name: "직접 적기" }).click();
+  await page.getByLabel("화자 1", { exact: true }).fill("박의사");
+  await page.getByLabel("화자 2", { exact: true }).fill("이환자");
+  await page.getByRole("dialog").getByRole("button", { name: "저장" }).click();
+  await expect(page.locator(".line .who").first()).toContainText("박의사");
+
+  const first = page.locator(".line").first();
+  await first.locator(".words").hover();
+  await first.getByRole("button", { name: "고치기" }).click();
+  await page.getByLabel("받아쓴 말").last().fill("안녕하세요 어디가 불편하세요");
+  await page.keyboard.press("Enter");
+  await expect(first).toContainText("어디가 불편하세요");
+  await expect(page.getByText("원문을 고쳤습니다.")).toBeVisible();
+
+  if (phone) await page.getByRole("tab", { name: "정리" }).click();
+  const box = page.locator(".item input[type=checkbox]").first();
+  await box.click();
+  await expect(box).toBeChecked();
+  await page.locator(".item").nth(1).getByRole("button", { name: "고치기" }).click();
+  await page.getByLabel("내용").fill("열흘 전부터 어지러움");
+  await page.getByRole("button", { name: "저장", exact: true }).click();
+  await expect(page.locator(".item").nth(1)).toContainText("열흘 전부터 어지러움");
+  await expect(page.locator(".item input[type=checkbox]").nth(1)).toBeChecked();
+
+  await page.getByLabel("질문").fill("언제 출시하나요?");
+  await page.getByRole("button", { name: "묻기" }).click();
+  await expect(page.locator(".answer")).toContainText("1월 12일에 출시하기로 함");
+
+  await page.getByRole("button", { name: "내보내기" }).click();
+  const waiting = page.waitForEvent("download");
+  await page.getByLabel("텍스트", { exact: true }).check();
+  await page.getByRole("button", { name: "파일로 저장" }).click();
+  const text = readFileSync(await (await waiting).path(), "utf8");
+  expect(text).toContain("박의사: 안녕하세요 어디가 불편하세요");
+
+  await page.getByRole("button", { name: "더 보기" }).click();
+  await page.getByRole("button", { name: "휴지통에 넣기" }).click();
+  await page.getByRole("button", { name: "되돌리기" }).click();
+  await expect(page.locator(".item").first()).toBeVisible();
+});
+
+test("headings, an outline and a second paper from one talk @phone", async ({ page }) => {
+  await signIn(page);
+  await page.locator("a.entry", { hasText: "진료" }).first().click();
+  await expect(page.locator(".item").first()).toBeVisible();
+  const talk = page.getByRole("tab", { name: "원문" });
+  const phone = await talk.isVisible();
+  if (phone) await talk.click();
+  await expect(page.locator(".passage").first()).toContainText("출시일");
+  await page.getByLabel("요점만").check();
+  await expect(page.locator(".line")).toHaveCount(0);
+  await page.locator(".passage li button").first().click(); // a point leads back to what was said
+  await expect(page.locator(".line.lit")).toHaveCount(1);
+  if (phone) await page.getByRole("tab", { name: "정리" }).click();
+
+  // What goes to the other side is written from checked lines only.
+  const boxes = page.locator(".item input[type=checkbox]");
+  for (const box of await boxes.all())
+    if (await box.isChecked()) {
+      await box.click();
+      await expect(box).not.toBeChecked();
+    }
+  await page.getByRole("button", { name: "문서 만들기" }).click();
+  await page.getByLabel(/상대에게 줄 안내문/).check();
+  await expect(page.getByRole("dialog").getByRole("button", { name: "만들기" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await boxes.first().click();
+  await expect(boxes.first()).toBeChecked();
+  await page.getByRole("button", { name: "문서 만들기" }).click();
+  await page.getByLabel(/상대에게 줄 안내문/).check();
+  await page.getByRole("dialog").getByRole("button", { name: "만들기" }).click();
+  await expect(page.locator(".papers button[aria-pressed=true]")).toContainText("상대에게 줄 안내문");
+  await expect(page.locator(".item").first()).toBeVisible({ timeout: 20_000 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("a talk in two languages", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("link", { name: /^면담/ }).click();
+  await page.getByLabel("녹음 파일 올리기").check();
+  await page.locator("input[type=file]").setInputFiles(SOUND);
+  await page.getByText("참석한 사람 모두에게").click();
+  await page.getByText("(선택)").click();
+  await page.getByLabel("외국어로 말하는 사람").selectOption("en");
+  await page.getByRole("button", { name: "올리고 받아쓰기" }).click();
+  await expect(page.locator(".line .translated").first()).toContainText("translation", { timeout: 30_000 });
+});
+
+test("a folder gathers talks and answers across them", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("button", { name: "새 폴더" }).click();
+  await page.getByLabel("이름").fill("1월 출시");
+  await page.getByLabel(/무엇에 대한/).fill("출시일은 1월 12일");
+  await page.getByRole("button", { name: "만들기" }).click();
+  await expect(page.getByRole("heading", { name: "1월 출시" })).toBeVisible();
+  await expect(page.getByText("이 폴더는 비어 있습니다.")).toBeVisible();
+  await page.getByRole("link", { name: "모든 기록" }).click();
+  await page.locator("a.entry").first().click();
+  await page.getByRole("button", { name: "더 보기" }).click();
+  await page.getByRole("button", { name: /폴더/ }).click();
+  await page.getByLabel("1월 출시").click();
+  await expect(page.getByLabel("1월 출시")).toBeChecked();
+  await page.keyboard.press("Escape");
+  await page.locator(".tag", { hasText: "1월 출시" }).click();
+  await expect(page.locator("a.entry")).toHaveCount(1);
+
+  await page.getByRole("link", { name: "이 폴더에 묻기" }).click();
+  await page.getByLabel("질문").fill("출시일을 언제로 정했나요?");
+  await page.getByRole("button", { name: "묻기" }).click();
+  await expect(page.locator(".claim")).toContainText("1월 12일에 출시하기로 함");
+  await page.locator(".claim a").first().click();
+  await expect(page.locator(".line.lit")).toHaveCount(1);
+});
+
+test("a colleague sees only what is shared", async ({ page, browser, baseURL }) => {
+  await signIn(page);
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "사람 추가" }).click();
+  await page.getByLabel("이름", { exact: true }).fill("이간호");
+  await page.getByLabel("아이디").fill("lee");
+  await page.getByRole("dialog").getByRole("button", { name: "추가" }).click();
+  const password = (await page.locator(".secret").textContent()) ?? "";
+
+  const other = await (await browser.newContext({ baseURL, locale: "ko-KR" })).newPage();
+  await other.goto("/");
+  await other.getByLabel("아이디").fill("lee");
+  await other.getByLabel("비밀번호").fill(password);
+  await other.getByRole("button", { name: "로그인" }).click();
+  await other.getByLabel("지금 비밀번호").fill(password);
+  await other.getByLabel("새 비밀번호").fill("another horse 8");
+  await other.getByRole("button", { name: /바꾸기/ }).click();
+  await expect(other.getByText("아직 기록이 없습니다.")).toBeVisible();
+
+  await page.goto("/");
+  await page.locator("a.entry").first().click();
+  await expect(page.locator(".line").first()).toBeVisible();
+  const address = page.url();
+  await other.goto(address);
+  await expect(other.getByText(/없는 기록|볼 수 없/)).toBeVisible();
+  await page.getByRole("button", { name: "공유" }).click();
+  await page.getByLabel("이간호 권한").selectOption("note");
+  await expect(page.getByText("이간호님과 공유했습니다")).toBeVisible();
+  await other.reload();
+  await expect(other.locator(".item").first()).toBeVisible();
+  await expect(other.locator(".line, .player, .passage")).toHaveCount(0); // the note without what was said
+  await page.getByLabel("이간호 권한").selectOption("view");
+  await expect(async () => {
+    await other.reload();
+    await expect(other.locator(".line").first()).toBeVisible({ timeout: 2000 });
+  }).toPass();
+  await expect(other.getByRole("button", { name: "고치기" })).toHaveCount(0);
+});
+
+test("forms, words and administration", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("link", { name: "양식" }).click();
+  await page.getByRole("button", { name: "새 양식" }).click();
+  await page.getByLabel("이름", { exact: true }).fill("심리 상담");
+  await page.getByLabel("1번째 칸 이름").fill("요즘 상태");
+  await page.getByRole("button", { name: "저장" }).click();
+  await expect(page.getByRole("heading", { name: "심리 상담" })).toBeVisible();
+  await page.getByRole("link", { name: "기록", exact: true }).click();
+  await expect(page.getByRole("link", { name: /^심리 상담/ })).toBeVisible();
+
+  await page.getByRole("link", { name: "낱말" }).click();
+  await page.getByLabel("바른 말").fill("암로디핀");
+  await page.getByLabel(/잘못 들리는 말/).fill("압로디핀");
+  await page.getByRole("button", { name: "더하기" }).click();
+  await expect(page.getByText("← 압로디핀")).toBeVisible();
+
+  await page.getByRole("link", { name: "관리" }).click();
+  await page.getByRole("link", { name: "접근 기록" }).click();
+  await page.getByRole("button", { name: /흔적/ }).click();
+  await expect(page.getByText("모두 온전합니다")).toBeVisible();
+  await page.getByRole("link", { name: "보관과 동의" }).click();
+  await page.getByLabel("음성 보관").selectOption("30");
+  await expect(page.getByText("보관 기간을 줄일까요?")).toBeVisible();
+  await page.getByRole("button", { name: "취소" }).click();
+  await page.getByRole("link", { name: "상태" }).click();
+  await expect(page.getByText("저장 공간")).toBeVisible();
+});

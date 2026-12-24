@@ -1,0 +1,9 @@
+{
+  "name": "Synopsis",
+  "short_name": "Synopsis",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#e8eeeb",
+  "theme_color": "#e8eeeb",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

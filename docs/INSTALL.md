@@ -1,0 +1,78 @@
+# 설치와 운영
+
+## 장비
+
+음성 처리는 CPU로 됩니다. 정리를 쓰는 언어 모델이 장비를 정합니다.
+
+| 장비 | 2분 대화를 처리한 시간 |
+|---|---|
+| CPU 4코어, 정리 모델 4B (Q4) | 전체 6~13분. 대부분 정리에 걸린 시간 |
+| GPU | 아직 재지 못했습니다 |
+
+3시간짜리 녹음을 처리할 때 서버가 쓴 메모리는 약 2.2GB였습니다(모델을 뺀 값).
+
+위의 구성은 시험용입니다. 실제로 쓰려면 GPU와 더 큰 모델이 필요하다고 봅니다. 4B 모델은 뜻을 바꿔 적는 일이 있었습니다.
+
+## Docker로 설치
+
+> 구성 파일의 문법은 검사했지만, 이미지를 빌드해 띄워 보지는 못했습니다.
+
+```bash
+cd deploy
+cp .env.example .env       # 접속할 이름과 모델 파일 이름을 적습니다
+mkdir -p llm               # GGUF 모델 파일을 여기에 넣습니다
+docker compose build
+docker compose run --rm models   # 음성 모델 내려받기 (인터넷 필요)
+docker compose up -d
+```
+
+정리를 쓰는 모델이 이미 다른 장비에 있으면 `.env`에서 `COMPOSE_PROFILES=relay` 쪽의 세 줄을 씁니다. 기록을 다루는 컨테이너는 그때도 바깥 네트워크에 직접 닿지 않고, 적어 둔 사내 주소로만 이어집니다.
+
+`https://<SYNOPSIS_HOST>`로 접속해 바로 관리자를 만드세요.
+
+사내용 인증서라 처음에는 브라우저가 경고합니다. `docker compose cp door:/data/caddy/pki/authorities/local/root.crt .`로 꺼낸 인증서를 PC와 휴대폰에 신뢰하는 인증서로 등록하면 사라집니다.
+
+**인터넷이 없는 곳**에는 인터넷이 되는 PC에서 이미지를 `docker save`로, 음성 모델은 `synopsis models`로 받아 옮깁니다.
+
+## Docker 없이
+
+[README](../README.md#켜-보기)대로 설치한 뒤:
+
+```bash
+.venv/bin/synopsis cert synopsis.local 192.168.0.10   # 사내용 인증서
+.venv/bin/synopsis serve --host 0.0.0.0 --port 443 --cert synopsis.crt --key synopsis.key
+```
+
+PyPI의 sherpa-onnx 2.0.4에는 Nemotron 화자 구분이 들어 있지 않습니다. 그때는 저절로 pyannote를 씁니다. 시험 대화에서 더 빠르고 정확했던 Nemotron을 쓰려면 [Dockerfile](../deploy/Dockerfile)에 적힌 커밋으로 빌드하세요.
+
+## 설정
+
+모두 환경 변수입니다.
+
+| 이름 | 기본값 | 뜻 |
+|---|---|---|
+| `SYNOPSIS_DATA_DIR` | `./data` | 기록을 두는 곳 |
+| `SYNOPSIS_KEY_FILE` | `데이터 폴더/master.key` | 열쇠 파일. 다른 디스크를 권합니다 |
+| `SYNOPSIS_MODELS_DIR` | `./models` | 음성 모델 |
+| `SYNOPSIS_WEB_DIR` | `./web/dist` | 빌드한 화면 |
+| `SYNOPSIS_LLM_URL` | `http://127.0.0.1:8080/v1` | 언어 모델 서버 (OpenAI 방식, JSON 스키마 응답 지원) |
+| `SYNOPSIS_LLM_MODEL`, `SYNOPSIS_LLM_KEY` | `local`, 없음 | 모델 이름과 접속 키 |
+| `SYNOPSIS_LLM_CONTEXT` | `16384` | 모델이 한 번에 읽는 길이. 크면 긴 대화를 나누지 않고 정리합니다 |
+| `SYNOPSIS_LLM_TIMEOUT` | `900` | 답을 기다리는 시간(초) |
+| `SYNOPSIS_ASR` | `whisper` | `whisper`, `qwen3`, `openai`(GPU 전사 서버) |
+| `SYNOPSIS_ASR_URL`, `SYNOPSIS_ASR_MODEL` | 없음, `whisper-large-v3` | `openai`일 때의 서버 |
+| `SYNOPSIS_DIARIZER` | `auto` | `nemotron`, `pyannote` |
+| `SYNOPSIS_THREADS` | 코어 수 - 1 | 음성 처리에 쓰는 스레드 |
+| `SYNOPSIS_SESSION_HOURS` | `10` | 쓰지 않을 때 로그인이 끝나는 시간 |
+| `SYNOPSIS_TIMEZONE` | `Asia/Seoul` | 내보낸 문서에 적는 시각의 기준 |
+| `SYNOPSIS_MAX_UPLOAD_MB` | `2048` | 올릴 수 있는 파일 크기 |
+| `SYNOPSIS_INSECURE_HTTP` | `0` | HTTPS 없이 localhost에서 시험할 때만 `1` |
+| `SYNOPSIS_ALLOW_PUBLIC_MODELS` | `0` | 외부 모델 서버를 허용합니다. 대화가 밖으로 나갑니다 |
+
+## 돌보기
+
+- **백업:** `synopsis backup /백업/synopsis-날짜.tar`. 켜 둔 채로 해도 됩니다. 열쇠 파일은 들어 있지 않으니 따로 보관하세요.
+- **되살리기:** 서버를 끄고, 빈 데이터 폴더에 백업을 풀고, 열쇠 파일을 제자리에 두고 켭니다.
+- **관리자 비밀번호를 잊었을 때:** 서버에서 `synopsis password 아이디`.
+- **판 올리기:** 백업하고, 새 판을 설치하고, 켭니다. 데이터베이스는 저절로 바뀝니다.
+- **살아 있는지 보기:** `GET /api/health`. 모델과 디스크 상태는 관리 화면의 ‘상태’에 있습니다.
