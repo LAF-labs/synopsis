@@ -429,6 +429,17 @@ def test_people_take_turns(svc, boss, join):
     assert order == [mine[0], other, *mine[1:]]
 
 
+def test_what_a_restart_cut_off_goes_first(svc, boss, join):
+    kim = join("kim", "김실장")
+    first, second = start(boss), start(kim)
+    svc.workers.stop()
+    for rid in (first, second):
+        svc.workers.add(rid, "speech")
+    assert [j["record_id"] for j in svc.workers.line("speech")] == [first, second]
+    svc.db.run("UPDATE jobs SET tries = 1 WHERE record_id = ?", second)
+    assert [j["record_id"] for j in svc.workers.line("speech")] == [second, first]
+
+
 def test_a_sentence_written_over_and_over_is_kept_once():
     assert clean("체온이 38.5도까지 올랐어요. " * 4 + "체온이 38.5도까지 올랐어요", 3) == "체온이 38.5도까지 올랐어요."
     assert clean("네 네 네 네 알겠습니다", 3) == "네 네 네 네 알겠습니다"

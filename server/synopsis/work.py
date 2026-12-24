@@ -146,6 +146,10 @@ class Workers:
             elif job["kind"] in waiting:
                 waiting[job["kind"]].setdefault(job["owner_id"], []).append(job)
         for people in waiting.values():
+            for jobs in people.values():  # cut off by a restart: its page shows it half done
+                out += [j for j in jobs if j["tries"]]
+                jobs[:] = [j for j in jobs if not j["tries"]]
+            people = {owner: jobs for owner, jobs in people.items() if jobs}
             while people:  # the one whose last turn is longest ago
                 owner = min(people, key=lambda who: (turns.get(who, 0), people[who][0]["id"]))
                 out.append(people[owner].pop(0))
