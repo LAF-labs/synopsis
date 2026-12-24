@@ -130,6 +130,7 @@ class OpenAICompatible:
 # Whisper can get stuck on a sentence and write it over and over. People repeat themselves too, but not that fast.
 FASTEST = 12  # letters in a second
 _STUCK = re.compile(r"(\S.{5,}?)([.?!]?)(?:\s*\1[.?!]?){2,}")
+_LOOP = re.compile(r"(\S.{5,}?)([.?!]?)(?:\s*\1[.?!]?){4,}")  # five times over is a loop at any speed
 ENGINES = {"whisper": Whisper, "qwen3": Qwen3, "openai": OpenAICompatible}
 
 
@@ -138,8 +139,7 @@ def clean(text: str, seconds: float) -> str:
     bare = "".join(c for c in text if c.isalnum()).lower()
     if not bare or (seconds < 4 and (bare in _INVENTED or bare.startswith(_INVENTED_STARTS))):
         return ""
-    if len(bare) > FASTEST * seconds:
-        text = _STUCK.sub(r"\1\2", text)
+    text = (_STUCK if len(bare) > FASTEST * seconds else _LOOP).sub(r"\1\2", text)
     return " ".join(text.split())
 
 

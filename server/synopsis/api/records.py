@@ -341,10 +341,19 @@ def transcribe_again(record_id: str, body: Again, user: Me, svc: Svc, log: Log) 
 
 
 @router.post("/{record_id}/listen")
-def listen_again(record_id: str, user: Me, svc: Svc) -> dict:
+def listen_again(record_id: str, user: Me, svc: Svc, log: Log) -> dict:
     """Compare the numbers with a second hearing, for a record that has not had one."""
-    _settled(svc.store.access(record_id, user, "edit"))
+    record = _settled(svc.store.access(record_id, user, "edit"))
+    if record["audio"] != "kept":
+        raise HTTPException(409, "음성이 없는 기록은 다시 들을 수 없습니다.")
+    try:
+        ready = svc.desk.second is not None
+    except Exception:  # its files are missing or broken; the administrator's page says how
+        ready = False
+    if not ready:
+        raise HTTPException(409, "숫자를 다시 들을 모델이 없습니다. 관리자에게 알려 주세요.")
     svc.workers.add(record_id, "listen")
+    log(user, "record_edit", record_id, "숫자 다시 듣기")
     return {"ok": True}
 
 

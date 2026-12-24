@@ -15,7 +15,7 @@ from .audio import BYTES_PER_MS
 from .config import Config
 from .db import Database, dumps, new_id, now
 from .vault import SealedFile, Vault
-from .writer.check import misheard, spoken_numbers
+from .writer.check import heard_apart, misheard, numbers
 
 NEW, RECORDING, PAUSED, WORKING, READY, FAILED = "new", "recording", "paused", "working", "ready", "failed"
 
@@ -59,8 +59,15 @@ def _split_other(other: str | None, head: str, tail: str) -> tuple[str | None, s
     spaces = [i for i, c in enumerate(other) if c == " "]
     at = min(spaces, key=lambda i: abs(i - len(other) * len(head) / len(head + tail)), default=0)
     halves = other[:at], other[at:].strip()
-    # Not cut in the right place: a doubt too many is better than none
-    return halves if misheard(head, halves[0]) or misheard(tail, halves[1]) else (other, other)
+    # Not cut, or not in the right place: a doubt too many is better than none
+    return halves if all(halves) and (misheard(head, halves[0]) or misheard(tail, halves[1])) else (other, other)
+
+
+def _settled(old: str, new: str, other: str) -> bool:
+    """Whether changing the words has answered every doubt about the numbers in them."""
+    ours, theirs = heard_apart(new, other) or (set(), set())
+    changed = numbers(new) - numbers(old)
+    return not ours - changed and len(theirs) <= len(ours)
 
 
 class NotFound(LookupError):
@@ -349,6 +356,12 @@ class Store:
                 " edited_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (record_id, middle, u["end_ms"], u["speaker"], tail, tail, others[1], u["hidden"], user_id, now()),
             ).lastrowid
+            # What was written from the whole now rests on both halves, and so does a doubt about either
+            for i in self.db.all("SELECT id, cites FROM items WHERE record_id = ?", record_id):
+                cites = json.loads(i["cites"])
+                if utterance_id in cites:
+                    cites.insert(cites.index(utterance_id) + 1, new)
+                    con.execute("UPDATE items SET cites = ? WHERE id = ?", (dumps(cites), i["id"]))
             self._mark_stale(con, record_id)
             return new
 
@@ -356,7 +369,7 @@ class Store:
         """Correct a misheard word everywhere in the record, in the transcript and in the note."""
         with self.db.write() as con:
             count = 0
-            for u in self.db.all("SELECT id, text FROM utterances WHERE record_id = ?", record_id):
+            for u in self.db.all("SELECT id, text, other FROM utterances WHERE record_id = ?", record_id):
                 text = correct(u["text"], {old: new})
                 if text != u["text"]:
                     count += u["text"].count(old)
@@ -364,7 +377,7 @@ class Store:
                         "UPDATE utterances SET text = ?, translated = '', edited_by = ?, edited_at = ? WHERE id = ?",
                         (text, user_id, now(), u["id"]),
                     )
-                    if spoken_numbers(text) != spoken_numbers(u["text"]):  # a person has decided about the numbers
+                    if u["other"] and _settled(u["text"], text, u["other"]):
                         con.execute("UPDATE utterances SET other = '' WHERE id = ?", (u["id"],))
             self._reword(con, record_id, lambda text: correct(text, {old: new}))
             title = self.db.value("SELECT title FROM records WHERE id = ?", record_id)

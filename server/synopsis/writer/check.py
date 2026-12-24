@@ -73,7 +73,9 @@ _PART = {"이": re.compile(r"였|예요|입니|에(?!요)|가|의")}
 # and here it can be nothing else: 칠십이었어요
 _NO_PART = {"이": re.compile("었|에요|라")}
 _POINT = re.compile(r"([영공일이삼사오육칠팔구십백]+)\s*점\s*((?:[영공일이삼사오육칠팔구]\s?)+)")
-_KOREAN = re.compile("[가-힣]")
+# Written the same way in every language, so they say nothing about which one it is
+_SYMBOL = re.compile(r"(?<![a-z])(?:mg|ml|kg|cm|mm|mmhg|[gl])(?![a-z])", re.IGNORECASE)
+_DOSE = re.compile(rf"(?!\s*(?:정도|차)){_WHOLE_UNIT.pattern}")  # 삼십일 정도, 삼십일 차: still the thirtieth
 _DAYS = {"이틀", "사흘", "나흘", "닷새", "엿새", "열흘", "보름"}
 _NATIVE_RUN = re.compile(
     rf"(?<![가-힣])((?:열|스물|서른|마흔|쉰|예순|일흔|여든|아흔)?\s?(?:{'|'.join(sorted(_NATIVE, key=len, reverse=True))}))"
@@ -118,8 +120,11 @@ def _native_value(text: str) -> float | None:
     return None
 
 
-def numbers(text: str) -> set[float]:
-    """Every number that can be read out of the text. Generous on purpose."""
+def numbers(text: str, pieces: bool = False) -> set[float]:
+    """Every number that can be read out of the text. Generous on purpose.
+
+    With pieces, 이백 오십 is also 200 and 50. A note may not claim those, but another model may write them so.
+    """
     found: set[float] = set()
     for match in _MIXED.finditer(text):  # 2억 3천, 25만
         base = float(match[1].replace(",", ""))
@@ -132,6 +137,8 @@ def numbers(text: str) -> set[float]:
         found.add(_compound(match[0]))
     found |= {float(m[0].replace(",", "")) for m in _DIGITS.finditer(text) if m[0].strip(",")}
     for words, _, after in _runs(text):
+        if not pieces and _whole(words) is not None:
+            words = ["".join(words)]
         for i in range(len(words)):
             for j in range(i + 1, len(words) + 1):
                 found |= _readings("".join(words[i:j]), after if j == len(words) else " ")
@@ -158,10 +165,18 @@ def _runs(text: str) -> list[tuple[list[str], str, str]]:
     return out
 
 
+def _whole(words: list[str]) -> float | None:
+    """The one number that several words make together, if they do: 이백 오십, but not 일일 삼."""
+    run = "".join(words)
+    return _sino_value(run) if len(words) > 1 and not set(run) <= set(_SINO) else None
+
+
 def _readings(run: str, after: str) -> set[float]:
     """What a run of number syllables may stand for."""
     whole = len(run) > 1 or _END.match(after)
     values = [_sino_value(run) if whole else None]
+    if values[0] is not None and _DOSE.match(after):  # 이십오 밀리그램 is never 20
+        return {values[0]}
     while len(run) > 1 and run[-1] in _TAIL:  # until something remains that is a number
         run = run[:-1]
         values.append(_sino_value(run))
@@ -211,7 +226,7 @@ def spoken_numbers(text: str) -> set[float]:
             continue
         if len(words) > 1 and all(w[-1] in _BIG for w in words[:-1]):  # 만 구천: nobody means 만 and 구천
             words = ["".join(words)]
-        if len(words) > 1 and _sino_value("".join(words)) is not None:  # 백이십 오: 125, or 120 and 5
+        if _whole(words) is not None:  # 백이십 오: 125, or 120 and 5. See _only
             continue
         for n, word in enumerate(words, 1):
             found |= _sure(word, before if n == 1 else " ", after if n == len(words) else " ")
@@ -222,10 +237,28 @@ def spoken_numbers(text: str) -> set[float]:
     return found
 
 
+def _only(text: str, other: str) -> set[float]:
+    """The numbers of one hearing that the other does not have in any reading."""
+    said = numbers(other, pieces=True)
+    found = spoken_numbers(text) - said
+    for words, before, after in _runs(_POINT.sub(" ", text)):
+        if _whole(words) is None or before.isdigit() or before in _BIG:
+            continue
+        if not {_sino_value(w) for w in words} <= said:
+            found |= _sure("".join(words), before, after) - said
+    return found
+
+
+def _foreign(text: str) -> bool:
+    """Mostly another language. Text without letters, such as 120/80, is not."""
+    letters = [c for c in _SYMBOL.sub("", text) if c.isalpha()]
+    return sum("가" <= c <= "힣" for c in letters) * 3 < len(letters)
+
+
 def heard_apart(one: str, other: str) -> list[set[float]]:
     """The numbers that only one of two hearings of the same sound has. Empty when they agree."""
-    if _KOREAN.search(one) and _KOREAN.search(other):
-        apart = [spoken_numbers(one) - numbers(other), spoken_numbers(other) - numbers(one)]
+    if not _foreign(one) and not _foreign(other):
+        apart = [_only(one, other), _only(other, one)]
     else:  # number words of other languages are not known here, so only digits are compared with digits
         digits = [written_numbers(one), written_numbers(other)]
         apart = [digits[0] - digits[1], digits[1] - digits[0]] if all(digits) else []

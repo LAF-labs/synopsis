@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from conftest import settle, start, tone, wav
 from docx import Document
 from synopsis.cli import backup
-from synopsis.records import correct
+from synopsis.records import _settled, _split_other, correct
 from synopsis.speech.asr import clean
 
 
@@ -427,6 +427,51 @@ def test_replacing_a_number_everywhere_settles_it_and_replacing_a_word_does_not(
     assert boss.get(path).json()["utterances"][2]["doubt"]
     boss.post(f"{path}/replace", json={"old": "십이일", "new": "십삼일"})
     assert not boss.get(path).json()["utterances"][2]["doubt"]
+
+
+def test_replacing_one_number_leaves_the_doubt_about_another():
+    heard = "혈압 130에 맥박 75"
+    assert not _settled("혈압 120에 맥박 72", "혈압 130에 맥박 72", heard)
+    assert not _settled("혈압 120에 맥박 72", "혈압 140에 맥박 72", heard)
+    assert _settled("혈압 120에 맥박 75", "혈압 140에 맥박 75", heard)
+
+
+def test_a_doubt_stays_with_both_halves_when_it_cannot_be_cut():
+    other = "십사일출시하기로하죠"
+    assert _split_other(other, "십이일에", "출시하기로 하죠") == (other, other)
+
+
+def test_a_line_keeps_its_doubt_when_its_words_are_split(svc, boss):
+    svc.desk._second.swap = {"출시하기로": "이십 명이 출시하기로"}
+    record = heard_twice(boss, upload(boss)["id"])
+    third, path = record["utterances"][2], f"/api/records/{record['id']}"
+    before = [i for i in record["items"] if third["id"] in i["cites"]]
+    assert before
+    boss.post(f"{path}/utterances/{third['id']}/split", json={"at": third["text"].index("출시")})
+    record = boss.get(path).json()
+    halves = {u["id"] for u in record["utterances"][2:4]}
+    after = [i for i in record["items"] if third["id"] in i["cites"]]
+    assert len(after) == len(before)
+    assert all(halves <= set(i["cites"]) and any("20" in f for f in i["flags"]) for i in after)
+
+
+def test_asking_for_a_second_listening_that_cannot_happen_says_why(svc, boss, record, monkeypatch):
+    path = f"/api/records/{record['id']}"
+
+    def missing(_):
+        raise FileNotFoundError("no model")
+
+    with monkeypatch.context() as m:
+        m.setattr(type(svc.desk), "second", property(missing))
+        r = boss.post(f"{path}/listen")
+    assert r.status_code == 409 and "모델" in r.json()["detail"]
+    boss.delete(f"{path}/audio")
+    r = boss.post(f"{path}/listen")
+    assert r.status_code == 409 and "음성" in r.json()["detail"]
+
+
+def test_a_loop_is_cut_also_in_a_long_piece():
+    assert clean("체온이 38.5도까지 올랐어요. " * 15, 28) == "체온이 38.5도까지 올랐어요."
 
 
 def test_a_record_says_so_when_its_numbers_were_not_heard_twice(svc, boss):
