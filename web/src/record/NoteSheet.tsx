@@ -84,6 +84,16 @@ export function NoteSheet({ record, locked, sheet, onSheet, onNew, lit, onPick, 
           잘못 들은 숫자가 없는지 다시 듣는 중입니다. 다르게 들리는 숫자가 있으면 그 줄에 표시합니다.
         </p>
       )}
+      {!other && record.unheard && words && (
+        <div className="notice">
+          <p>숫자를 다시 들어 보지 못한 기록입니다. 용량, 금액, 날짜는 소리로 확인해 주세요.</p>
+          {!locked && (
+            <button type="button" className="btn plain small" onClick={() => act(api.post(`${base}/listen`))}>
+              숫자 다시 듣기
+            </button>
+          )}
+        </div>
+      )}
       {items.length > 0 && (
         <div className="checkbar">
           <span>

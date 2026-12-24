@@ -15,7 +15,7 @@ from .audio import BYTES_PER_MS
 from .config import Config
 from .db import Database, dumps, new_id, now
 from .vault import SealedFile, Vault
-from .writer.check import misheard
+from .writer.check import misheard, spoken_numbers
 
 NEW, RECORDING, PAUSED, WORKING, READY, FAILED = "new", "recording", "paused", "working", "ready", "failed"
 
@@ -32,6 +32,7 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
+SILENCE = "(들리지 않음)"  # what the other model heard when it heard nothing
 DOUBT = "받아쓴 숫자가 확실하지 않습니다"  # for those who may not read the words
 
 # Whether a person (named twice) may also read the words of record r, not only its note
@@ -49,6 +50,17 @@ def correct(text: str, fixes: dict[str, str]) -> str:
         return text
     known = sorted({*fixes, *fixes.values()}, key=len, reverse=True)
     return re.sub("|".join(map(re.escape, known)), lambda m: fixes.get(m[0], m[0]), text)
+
+
+def _split_other(other: str | None, head: str, tail: str) -> tuple[str | None, str | None]:
+    """What the other model heard, for each half of an utterance that is cut in two."""
+    if not other:
+        return other, other
+    spaces = [i for i, c in enumerate(other) if c == " "]
+    at = min(spaces, key=lambda i: abs(i - len(other) * len(head) / len(head + tail)), default=0)
+    halves = other[:at], other[at:].strip()
+    # Not cut in the right place: a doubt too many is better than none
+    return halves if misheard(head, halves[0]) or misheard(tail, halves[1]) else (other, other)
 
 
 class NotFound(LookupError):
@@ -204,7 +216,7 @@ class Store:
         )
         for u in out["utterances"]:
             u["doubt"] = misheard(u["text"], u["other"]) if u["other"] else ""
-            u["other"] = u["other"] if u["doubt"] else ""
+            u["other"] = u["other"] if u["doubt"] or u["other"] is None else ""
         out["notes"] = self.db.all(
             "SELECT n.id, n.at_ms, n.kind, n.text, u.name AS by FROM notes n JOIN users u ON u.id = n.user_id"
             " WHERE record_id = ? ORDER BY at_ms, n.id",
@@ -223,6 +235,13 @@ class Store:
             )
         ]
         out["pending"] = self.pending(rid)
+        out["unheard"] = (
+            self.cfg.second != "off"
+            and record["status"] == READY
+            and record["audio"] == "kept"
+            and "listen" not in out["pending"]
+            and any(u["other"] is None for u in out["utterances"])
+        )
         if record["access"] == "note":
             hidden = {u["id"] for u in out["utterances"] if u["hidden"]}
             out["items"] = [i for i in out["items"] if not i["cites"] or set(i["cites"]) - hidden]
@@ -263,7 +282,7 @@ class Store:
 
     def heard_again(self, record_id: str, utterance: dict[str, Any], other: str) -> None:
         """Keep what the other model heard if its numbers differ. Lines approved before that need another look."""
-        doubt = bool(other and misheard(utterance["text"], other))
+        doubt = bool(misheard(utterance["text"], other))
         with self.db.write() as con:
             done = con.execute(
                 "UPDATE utterances SET other = ? WHERE id = ? AND text = ?",
@@ -318,15 +337,17 @@ class Store:
             head, tail = u["text"][:at].rstrip(), u["text"][at:].lstrip()
             if not head or not tail:
                 raise ValueError("문장 가운데에서만 나눌 수 있습니다.")
+            others = _split_other(u["other"], head, tail)
             middle = u["start_ms"] + int((u["end_ms"] - u["start_ms"]) * at / len(u["text"]))
             con.execute(
-                "UPDATE utterances SET text = ?, translated = '', end_ms = ?, edited_by = ?, edited_at = ? WHERE id = ?",
-                (head, middle, user_id, now(), utterance_id),
+                "UPDATE utterances SET text = ?, translated = '', other = ?, end_ms = ?, edited_by = ?, edited_at = ?"
+                " WHERE id = ?",
+                (head, others[0], middle, user_id, now(), utterance_id),
             )
             new = con.execute(
-                "INSERT INTO utterances (record_id, start_ms, end_ms, speaker, text, heard, hidden, edited_by, edited_at)"
-                " VALUES (?,?,?,?,?,?,?,?,?)",
-                (record_id, middle, u["end_ms"], u["speaker"], tail, tail, u["hidden"], user_id, now()),
+                "INSERT INTO utterances (record_id, start_ms, end_ms, speaker, text, heard, other, hidden, edited_by,"
+                " edited_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (record_id, middle, u["end_ms"], u["speaker"], tail, tail, others[1], u["hidden"], user_id, now()),
             ).lastrowid
             self._mark_stale(con, record_id)
             return new
@@ -343,6 +364,8 @@ class Store:
                         "UPDATE utterances SET text = ?, translated = '', edited_by = ?, edited_at = ? WHERE id = ?",
                         (text, user_id, now(), u["id"]),
                     )
+                    if spoken_numbers(text) != spoken_numbers(u["text"]):  # a person has decided about the numbers
+                        con.execute("UPDATE utterances SET other = '' WHERE id = ?", (u["id"],))
             self._reword(con, record_id, lambda text: correct(text, {old: new}))
             title = self.db.value("SELECT title FROM records WHERE id = ?", record_id)
             con.execute("UPDATE records SET title = ? WHERE id = ?", (correct(title, {old: new}), record_id))

@@ -17,7 +17,7 @@ import numpy as np
 from . import audit
 from .audio import RATE, AudioError, decode, encode_mp3, to_float
 from .db import dumps, now
-from .records import FAILED, READY, WORKING, Store, correct
+from .records import FAILED, READY, SILENCE, WORKING, Store, correct
 from .speech.asr import SECOND, Desk
 from .speech.diarize import Turn, frame_energy, make_diarizer, segments, speech_map
 from .speech.vad import voiced
@@ -297,21 +297,20 @@ class Workers:
         can tell, and two models seldom mishear it in the same way.
         """
         store, rid = self.store, record["id"]
-        rows = store.db.all("SELECT * FROM utterances WHERE record_id = ? AND other IS NULL ORDER BY start_ms", rid)
-        if not rows or self.desk.second is None:
+        waiting = "SELECT * FROM utterances WHERE record_id = ? AND other IS NULL ORDER BY start_ms, id LIMIT 1"
+        if self.desk.second is None or not store.db.one(waiting, rid):
             return None
         sound = to_float(self._samples(record))
         fixes = store.corrections()
-        for row in rows:
+        while row := store.db.one(waiting, rid):
             if self._stop.is_set() or store.db.value("SELECT 1 FROM jobs WHERE kind = 'speech'"):
                 return False
             piece = sound[max(0, row["start_ms"] - PAD_MS) * RATE // 1000 : (row["end_ms"] + PAD_MS) * RATE // 1000]
             # Without the words of the place: some models write them down where nobody said them.
             again = self.desk.submit(piece, (), SECOND, record["other_language"]).result()
-            comparable = not row["edited_at"] and korean(row["text"]) and korean(again)
             with store.db.write() as con:
                 self._still(con, job)
-                store.heard_again(rid, row, correct(again, fixes) if comparable else "")
+                store.heard_again(rid, row, correct(again, fixes) or SILENCE)
         return None
 
     def _cite_anew(self, con: Any, rid: str, before: dict[int, tuple[int, int]]) -> None:

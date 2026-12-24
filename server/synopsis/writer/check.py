@@ -53,25 +53,28 @@ _NATIVE = {
     "보름": 15,
 }
 UNITS = (
-    "밀리그램|밀리리터|그램|킬로|리터|센티|미터|퍼센트|프로|도|"
+    "밀리그램|밀리리터|밀리|미리|그램|킬로|리터|센티|미터|퍼센트|프로|도|"
     "원|달러|년|개월|월|일|주|시간|시|분|초|번|회|명|건|개|알|정|병|잔|살|세|층|호|평|배|차|단계|가지|달|군데|장|권|대|쪽"
 )
 _DIGITS = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _MIXED = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*((?:[십백천만억조]+))")
+# A unit, and not the start of another word: 네 알, but not 네 알겠습니다
+_AFTER = r"[은는이가을를의에도로만씩째치간]|까지|부터|으로|에서|동안|정도|쯤|이상|이하|마다|짜리"
+_STOP = "입니|이[에었]|였|예요|이?고|[^가-힣]|$"
+_WHOLE_UNIT = re.compile(rf"\s*(?:{UNITS})(?:{_AFTER}|\s?[전뒤후])*(?:{_STOP})")
+_WHOLE_END = re.compile(rf"(?:{_AFTER}|과|와|하고|보다|대)*(?:{_STOP})")
 _RUN = re.compile(r"[영공일이삼사오육칠팔구십백천만억조](?:\s*[영공일이삼사오육칠팔구십백천만억조])*")
-_END = re.compile(rf"\s*(?:{UNITS}|에|에서|이|까지|으로|쯤|정도|[^가-힣]|$)")  # what follows a short number
-_UNIT = re.compile(rf"\s*(?:{UNITS})")
-# The last letter of a number may be a word of its own: 삼십일 is thirty-one or the thirtieth, 삼십이 is thirty-two
-# or thirty with a particle, 십만 is a hundred thousand or only ten. Here it cannot be:
-_PART = {"일": _UNIT, "이": re.compile(rf"였|예요|입니|에(?!요)|가|의|\s*(?:{UNITS})"), "만": _UNIT}
+_END = re.compile(rf"\s*(?:{UNITS}|에|에서|이|까지|부터|씩|으로|쯤|정도|[^가-힣]|$)")  # what follows a single syllable
+# The last letter of a number may belong to what follows: 삼십일 is thirty-one or the thirtieth, 삼십이 is thirty-two
+# or thirty with a particle, 십만 is a hundred thousand or only ten, 십이일 오후 ends in no five.
+_TAIL = "일이만오"
+# Here it cannot be:
+_PART = {"이": re.compile(r"였|예요|입니|에(?!요)|가|의")}
 # and here it can be nothing else: 칠십이었어요
 _NO_PART = {"이": re.compile("었|에요|라")}
 _POINT = re.compile(r"([영공일이삼사오육칠팔구십백]+)\s*점\s*((?:[영공일이삼사오육칠팔구]\s?)+)")
+_KOREAN = re.compile("[가-힣]")
 _DAYS = {"이틀", "사흘", "나흘", "닷새", "엿새", "열흘", "보름"}
-# A unit, and not the start of another word: 네 알, but not 네 알겠습니다
-_WHOLE_UNIT = re.compile(
-    rf"\s*(?:{UNITS})(?:[은는이가을를의에도로만씩째치간]|까지|부터|으로|동안|정도|쯤|이상|이하|마다|짜리|\s?[전뒤후])*(?:입니|이[에었]|였|예요|[^가-힣]|$)"
-)
 _NATIVE_RUN = re.compile(
     rf"(?<![가-힣])((?:열|스물|서른|마흔|쉰|예순|일흔|여든|아흔)?\s?(?:{'|'.join(sorted(_NATIVE, key=len, reverse=True))}))"
     rf"(?:(?<=이틀)|(?<=[사나열]흘)|(?<=[닷엿]새)|(?<=보름)|(?=\s*(?:{UNITS}|[^가-힣]|쯤|정도|이상|동안|뒤|안|$)))"
@@ -79,26 +82,30 @@ _NATIVE_RUN = re.compile(
 
 
 def _sino_value(text: str) -> float | None:
-    text = text.replace(" ", "")
-    if len(text) > 1 and all(c in _SINO and _SINO[c] < 10 for c in text):  # read digit by digit: 공일공
+    """None for what is not one number: two digits in a row next to a ten, or a ten after a ten."""
+    if len(text) > 1 and all(c in _SINO for c in text):  # read digit by digit: 공일공
         return float("".join(str(_SINO[c]) for c in text))
-    if re.search(r"[영공일이삼사오육칠팔구]{2}", text):  # no number is said like that
-        return None
-    total = part = digit = 0
-    seen = False
+    total = part = 0
+    digit: int | None = None
+    small, big = 10_000, 10**16  # the last step of each kind: they only go down
     for c in text:
         if c in _SMALL:
-            part += (digit or 1) * _SMALL[c]
-            digit = 0
+            if _SMALL[c] >= small:
+                return None
+            small = _SMALL[c]
+            part += (1 if digit is None else digit) * small
+            digit = None
         elif c in _BIG:
-            total += ((part + digit) or 1) * _BIG[c]
-            part = digit = 0
-        elif c in _SINO:
-            digit = _SINO[c]
-        else:
+            if _BIG[c] >= big:
+                return None
+            big, small = _BIG[c], 10_000
+            total += ((part + (digit or 0)) or 1) * big
+            part, digit = 0, None
+        elif digit is not None:
             return None
-        seen = True
-    return float(total + part + digit) if seen else None
+        else:
+            digit = _SINO[c]
+    return float(total + part + (digit or 0)) if text else None
 
 
 def _native_value(text: str) -> float | None:
@@ -124,10 +131,12 @@ def numbers(text: str) -> set[float]:
     for match in re.finditer(r"\d+(?:\.\d+)?(?:\s*[십백천만억조]+(?:\s*\d+(?:\.\d+)?)?)+", compound):
         found.add(_compound(match[0]))
     found |= {float(m[0].replace(",", "")) for m in _DIGITS.finditer(text) if m[0].strip(",")}
-    for match in _runs(text):
-        found.update(_readings(*match))
-        if re.fullmatch("[일이삼사오육칠팔구]{2}일?", match[0]):  # 이삼 일: two or three days
-            found |= {float(_SINO[c]) for c in match[0][:2]}
+    for words, _, after in _runs(text):
+        for i in range(len(words)):
+            for j in range(i + 1, len(words) + 1):
+                found |= _readings("".join(words[i:j]), after if j == len(words) else " ")
+            if re.fullmatch("[일이삼사오육칠팔구]{2}일?", words[i]):  # 이삼 일: two or three days
+                found |= {float(_SINO[c]) for c in words[i][:2]}
     for match in _NATIVE_RUN.finditer(text):
         value = _native_value(match[1])
         if value is not None:
@@ -137,27 +146,47 @@ def numbers(text: str) -> set[float]:
     return found.union(*_points(text))
 
 
-def _runs(text: str) -> list[tuple[str, str, str]]:
-    """Every stretch of number syllables, with the letter before it and the text after it."""
+def _runs(text: str) -> list[tuple[list[str], str, str]]:
+    """Every stretch of number syllables as its words, with the letter before it and the text after it."""
     text = text.replace("시월", "십월").replace("유월", "육월")
     out = []
     for match in _RUN.finditer(text):
-        run, before = match[0], text[: match.start()][-1:]
-        if "가" <= before <= "힣" and re.match(r"\S\s", run):  # the end of a word: 혈당이 백이십육
-            run, before = run[1:].lstrip(), " "
-        out.append((re.sub(r"\s", "", run), before, text[match.end() :]))
+        words, before = match[0].split(), text[: match.start()][-1:]
+        if "가" <= before <= "힣" and len(words) > 1 and len(words[0]) == 1:  # the end of a word: 혈당이 백이십육
+            words, before = words[1:], " "
+        out.append((words, before, text[match.end() :]))
     return out
 
 
-def _readings(run: str, before: str, after: str) -> set[float]:
+def _readings(run: str, after: str) -> set[float]:
     """What a run of number syllables may stand for."""
-    out = set()
-    last, whole = run[-1], len(run) > 1 and bool(set(run) & set(_SMALL))
-    if (whole or _END.match(after)) and not (len(run) > 1 and last in _NO_PART and _NO_PART[last].match(after)):
-        out.add(_sino_value(run))
-    if len(run) > 1 and last in _PART and not _PART[last].match(after):
-        out.add(_sino_value(run[:-1]))
-    return {value for value in out if value is not None}
+    whole = len(run) > 1 or _END.match(after)
+    values = [_sino_value(run) if whole else None]
+    while len(run) > 1 and run[-1] in _TAIL:  # until something remains that is a number
+        run = run[:-1]
+        values.append(_sino_value(run))
+        if values[-1] is not None:
+            break
+    return {v for v in values if v is not None}
+
+
+def _sure(run: str, before: str, after: str) -> set[float]:
+    """The same, only when there is no doubt about it."""
+    value, last = _sino_value(run), run[-1]
+    if len(run) == 1:
+        alone = run in "이삼사오육칠팔구" and not "가" <= before <= "힣" and _WHOLE_UNIT.match(after)
+        return {value} if alone and value else set()
+    if not set(run) & set(_SMALL):
+        return set()
+    unit = _WHOLE_UNIT.match(after)
+    if value is not None and last in "일이만" and not unit and not (last in _PART and _PART[last].match(after)):
+        if not (last in _NO_PART and _NO_PART[last].match(after)):
+            return set()
+        value = None
+    if value is None:
+        found = {v for v in _readings(run, after) if v != _sino_value(run)}
+        return found if len(run) > 2 or last == "이" else set()
+    return {value} if unit or _WHOLE_END.match(after) else set()
 
 
 def _points(text: str) -> list[set[float]]:
@@ -177,13 +206,15 @@ def spoken_numbers(text: str) -> set[float]:
     """The numbers in spoken words that can hardly be anything else. Strict where `numbers` is generous."""
     points, rest = _points(text), _POINT.sub(" ", text)
     found = written_numbers(rest).union(*(p for p in points if len(p) == 1))
-    for run, before, after in _runs(rest):
-        readings = _readings(run, before, after)
-        whole = len(run) > 1 and set(run) & set(_SMALL)
-        alone = len(run) == 1 and run in "이삼사오육칠팔구" and not "가" <= before <= "힣" and _WHOLE_UNIT.match(after)
-        # 2억 삼천만: already read as one amount, or not at all
-        if len(readings) == 1 and (whole or alone) and not (before.isdigit() or before in _BIG):
-            found |= readings
+    for words, before, after in _runs(rest):
+        if before.isdigit() or before in _BIG:  # 2억 삼천만: already read as one amount, or not at all
+            continue
+        if len(words) > 1 and all(w[-1] in _BIG for w in words[:-1]):  # 만 구천: nobody means 만 and 구천
+            words = ["".join(words)]
+        if len(words) > 1 and _sino_value("".join(words)) is not None:  # 백이십 오: 125, or 120 and 5
+            continue
+        for n, word in enumerate(words, 1):
+            found |= _sure(word, before if n == 1 else " ", after if n == len(words) else " ")
     for match in _NATIVE_RUN.finditer(rest):
         value = _native_value(match[1])
         if value and value > 1 and (match[1] in _DAYS or _WHOLE_UNIT.match(rest[match.end() :])):
@@ -193,7 +224,11 @@ def spoken_numbers(text: str) -> set[float]:
 
 def heard_apart(one: str, other: str) -> list[set[float]]:
     """The numbers that only one of two hearings of the same sound has. Empty when they agree."""
-    apart = [spoken_numbers(one) - numbers(other), spoken_numbers(other) - numbers(one)]
+    if _KOREAN.search(one) and _KOREAN.search(other):
+        apart = [spoken_numbers(one) - numbers(other), spoken_numbers(other) - numbers(one)]
+    else:  # number words of other languages are not known here, so only digits are compared with digits
+        digits = [written_numbers(one), written_numbers(other)]
+        apart = [digits[0] - digits[1], digits[1] - digits[0]] if all(digits) else []
     return apart if any(apart) else []
 
 

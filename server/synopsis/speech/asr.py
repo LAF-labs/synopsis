@@ -127,7 +127,8 @@ class OpenAICompatible:
         return str(reply.json()["text"]).strip()
 
 
-# Whisper can get stuck on a sentence and write it over and over.
+# Whisper can get stuck on a sentence and write it over and over. People repeat themselves too, but not that fast.
+FASTEST = 12  # letters in a second
 _STUCK = re.compile(r"(\S.{5,}?)([.?!]?)(?:\s*\1[.?!]?){2,}")
 ENGINES = {"whisper": Whisper, "qwen3": Qwen3, "openai": OpenAICompatible}
 
@@ -137,7 +138,9 @@ def clean(text: str, seconds: float) -> str:
     bare = "".join(c for c in text if c.isalnum()).lower()
     if not bare or (seconds < 4 and (bare in _INVENTED or bare.startswith(_INVENTED_STARTS))):
         return ""
-    return " ".join(_STUCK.sub(r"\1\2", text).split())
+    if len(bare) > FASTEST * seconds:
+        text = _STUCK.sub(r"\1\2", text)
+    return " ".join(text.split())
 
 
 class Desk:
@@ -151,10 +154,11 @@ class Desk:
         self._order = itertools.count()
         self._thread: threading.Thread | None = None
         self._start = threading.Lock()
+        self._load = threading.Lock()  # loading takes a while, and a live recording must not wait for it
 
     @property
     def engine(self) -> Engine:
-        with self._start:
+        with self._load:
             if self._engine is None:
                 self._engine = ENGINES[self._cfg.asr](self._cfg)
             return self._engine
@@ -167,7 +171,7 @@ class Desk:
             return None
         if choice == "auto":
             choice = "whisper" if self._cfg.asr == "qwen3" else "qwen3"
-        with self._start:
+        with self._load:
             if self._second is None:
                 self._second = ENGINES[choice](self._cfg)
             return self._second

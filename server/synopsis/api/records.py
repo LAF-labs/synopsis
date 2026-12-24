@@ -340,6 +340,14 @@ def transcribe_again(record_id: str, body: Again, user: Me, svc: Svc, log: Log) 
     return {"ok": True}
 
 
+@router.post("/{record_id}/listen")
+def listen_again(record_id: str, user: Me, svc: Svc) -> dict:
+    """Compare the numbers with a second hearing, for a record that has not had one."""
+    _settled(svc.store.access(record_id, user, "edit"))
+    svc.workers.add(record_id, "listen")
+    return {"ok": True}
+
+
 @router.post("/{record_id}/write")
 def write_again(record_id: str, body: Again, user: Me, svc: Svc, log: Log) -> dict:
     """The note again, after corrections or with another form."""

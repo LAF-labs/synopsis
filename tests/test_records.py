@@ -2,6 +2,7 @@ import io
 import re
 import struct
 import tarfile
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -400,3 +401,56 @@ def test_a_new_recording_goes_before_the_second_listening(svc, boss):
 def test_a_sentence_written_over_and_over_is_kept_once():
     assert clean("체온이 38.5도까지 올랐어요. " * 4 + "체온이 38.5도까지 올랐어요", 3) == "체온이 38.5도까지 올랐어요."
     assert clean("네 네 네 네 알겠습니다", 3) == "네 네 네 네 알겠습니다"
+
+
+def test_people_who_repeat_themselves_are_written_down_in_full():
+    said = "안 먹었어요 안 먹었어요 안 먹었어요"
+    assert clean(said, 3) == said
+
+
+def test_a_doubt_follows_its_number_when_the_words_are_split(svc, boss):
+    svc.desk._second.swap = {"십이일": "십사일"}
+    record = heard_twice(boss, upload(boss)["id"])
+    third, path = record["utterances"][2], f"/api/records/{record['id']}"
+    r = boss.post(f"{path}/utterances/{third['id']}/split", json={"at": third["text"].index("출시")})
+    assert r.status_code == 200
+    head, tail = boss.get(path).json()["utterances"][2:4]
+    assert head["doubt"] == "다시 들으니 숫자가 다릅니다: 12 또는 14"
+    assert not tail["doubt"]
+
+
+def test_replacing_a_number_everywhere_settles_it_and_replacing_a_word_does_not(svc, boss):
+    svc.desk._second.swap = {"십이일": "십사일"}
+    record = heard_twice(boss, upload(boss)["id"])
+    path = f"/api/records/{record['id']}"
+    boss.post(f"{path}/replace", json={"old": "출시", "new": "개원"})
+    assert boss.get(path).json()["utterances"][2]["doubt"]
+    boss.post(f"{path}/replace", json={"old": "십이일", "new": "십삼일"})
+    assert not boss.get(path).json()["utterances"][2]["doubt"]
+
+
+def test_a_record_says_so_when_its_numbers_were_not_heard_twice(svc, boss):
+    good = svc.desk._second.transcribe
+
+    def broken(*_):
+        raise FileNotFoundError("no model")
+
+    svc.desk._second.transcribe = broken
+    record = heard_twice(boss, upload(boss)["id"])
+    assert record["status"] == "ready" and record["unheard"]
+    svc.desk._second.transcribe = good
+    assert boss.post(f"/api/records/{record['id']}/listen").status_code == 200
+    record = heard_twice(boss, record["id"])
+    assert not record["unheard"]
+    assert record["utterances"][4]["doubt"]
+
+
+def test_changing_who_spoke_does_not_skip_the_second_listening(svc, boss):
+    hold = svc.desk._second.transcribe
+    gate = threading.Event()
+    svc.desk._second.transcribe = lambda *a: (gate.wait(10), hold(*a))[1]
+    record = upload(boss)
+    fifth = record["utterances"][4]["id"]
+    boss.patch(f"/api/records/{record['id']}/utterances/{fifth}", json={"speaker": 1})
+    gate.set()
+    assert heard_twice(boss, record["id"])["utterances"][4]["doubt"]
