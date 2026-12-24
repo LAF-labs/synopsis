@@ -8,6 +8,7 @@ import { fail, say } from "../parts/toast";
 import { take } from "../recorder/handoff";
 import { Line } from "../recorder/line";
 import { type Source, listen } from "../recorder/microphone";
+import { Room } from "../recorder/room";
 import { go } from "../router";
 import { AskBox } from "../record/Ask";
 import type { Answer, Note, Passage, RecordData, Utterance } from "../types";
@@ -32,6 +33,7 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
   const talk = useRef<HTMLDivElement>(null);
   const quietSince = useRef(Date.now());
   const [silent, setSilent] = useState(false);
+  const [noisy, setNoisy] = useState(false);
 
   const begin = useCallback(
     async (ready?: Source | null) => {
@@ -56,7 +58,9 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
         });
         line.current = l;
         quietSince.current = Date.now();
+        const room = new Room();
         s.onSound = (samples, peak) => {
+          setNoisy(room.hear(samples)); // before the samples are handed over
           l.push(samples);
           setMs(l.ms);
           if (peak > 0.02) quietSince.current = Date.now();
@@ -251,6 +255,11 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
         {silent && state === "on" && (
           <p className="notice" style={{ width: "100%" }}>
             한동안 소리가 거의 들리지 않습니다. 마이크가 꺼져 있거나 너무 먼지 확인해 주세요.
+          </p>
+        )}
+        {noisy && !silent && state === "on" && (
+          <p className="notice" style={{ width: "100%" }}>
+            주변 소리가 커서 잘못 받아쓸 수 있습니다. 마이크를 말하는 사람 가까이 옮겨 주세요.
           </p>
         )}
         {!captions && going && (

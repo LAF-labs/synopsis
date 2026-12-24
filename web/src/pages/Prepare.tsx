@@ -7,6 +7,7 @@ import { Told, consent } from "../parts/Told";
 import { fail, say } from "../parts/toast";
 import { hand } from "../recorder/handoff";
 import { type Source, listen, microphones } from "../recorder/microphone";
+import { Room } from "../recorder/room";
 import { go } from "../router";
 import type { Entry, Folder } from "../types";
 import { useForms } from "./Home";
@@ -169,7 +170,12 @@ export function PreparePage({ templateId }: { templateId: string }) {
                 <div className="meter" aria-hidden="true">
                   <i ref={mic.meter} style={{ transform: "scaleX(0)" }} />
                 </div>
-                <p className="hint">말할 때 막대가 절반쯤 차면 알맞습니다. 거의 움직이지 않으면 마이크를 가까이 두세요.</p>
+                <p className="hint">
+                  평소처럼 몇 마디 말해 보세요. 말할 때만 막대가 절반쯤 차면 알맞습니다. 거의 움직이지 않으면 마이크를 가까이 두세요.
+                </p>
+                <div role="status">
+                  {mic.noisy && <p className="notice">주변 소리가 커서 잘못 받아쓸 수 있습니다. 마이크를 말하는 사람 가까이 두거나 조용한 곳으로 옮겨 주세요.</p>}
+                </div>
               </>
             )}
             {canShareCall && (
@@ -376,6 +382,7 @@ function Drop({ file, onFile }: { file: File | null; onFile: (f: File | null) =>
 
 function useMicTest(device: string) {
   const [on, setOn] = useState(false);
+  const [noisy, setNoisy] = useState(false);
   const source = useRef<Source | null>(null);
   const meter = useRef<HTMLElement>(null);
   const stop = async () => {
@@ -389,7 +396,10 @@ function useMicTest(device: string) {
       const s = await listen(device, false);
       source.current = s;
       let level = 0;
-      s.onSound = (_, peak) => {
+      const room = new Room();
+      setNoisy(false);
+      s.onSound = (samples, peak) => {
+        setNoisy(room.hear(samples));
         level = Math.max(peak, level * 0.6);
         if (meter.current) meter.current.style.transform = `scaleX(${Math.min(1, level * 1.4)})`;
       };
@@ -400,5 +410,5 @@ function useMicTest(device: string) {
   };
   // Another microphone ends the test of the last one
   useEffect(() => () => void stop(), [device]);
-  return { on, start, stop, meter };
+  return { on, noisy, start, stop, meter };
 }

@@ -14,6 +14,7 @@ import numpy as np
 RATE = 16_000
 BYTES_PER_MS = RATE * 2 // 1000
 MP3_PER_MS = 6  # bytes at 48 kbit/s
+MARGIN = 22  # dB between voices and the room
 WHOLE_MS = 180  # five mp3 frames: a place where the file, the samples and the speaker map can all be cut
 
 
@@ -127,3 +128,16 @@ def encode_mp3(samples: np.ndarray) -> Iterator[bytes]:
 
 def to_float(samples: np.ndarray) -> np.ndarray:
     return samples.astype(np.float32) / 32768.0
+
+
+def noisy(sound: np.ndarray) -> bool:
+    """Whether voices hardly stand out from the room: the loudest moments against the quietest, in decibels.
+
+    Measured with noise mixed into sentences read across a room: below this, one letter in six and more came out
+    wrong instead of one in fourteen. web/src/recorder/room.ts does the same while people record."""
+    step = RATE // 20
+    loud = np.sqrt((sound[: len(sound) // step * step].reshape(-1, step) ** 2).mean(axis=1))
+    if len(loud) < 100:  # five seconds
+        return False
+    low, high = np.percentile(np.maximum(loud, 1 / 32768), [10, 95])
+    return bool(20 * np.log10(high / low) < MARGIN)

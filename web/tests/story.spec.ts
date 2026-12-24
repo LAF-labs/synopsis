@@ -105,6 +105,34 @@ test("a microphone that drops out can be picked up again", async ({ page }) => {
   await expect(page.locator(".line").first()).toBeVisible({ timeout: 20_000 });
 });
 
+test("a loud room is told before and while recording", async ({ page }) => {
+  await page.addInitScript(() => {
+    // Beeps that come and go, in noise that does not
+    navigator.mediaDevices.getUserMedia = async () => {
+      const context = new AudioContext();
+      const length = context.sampleRate * 2;
+      const sound = context.createBuffer(1, length, context.sampleRate);
+      const data = sound.getChannelData(0);
+      for (let i = 0; i < length; i++) data[i] = (i % context.sampleRate < length / 4 ? Math.sin(i / 20) * 0.2 : 0) + (Math.random() - 0.5) * 0.1;
+      const source = new AudioBufferSourceNode(context, { buffer: sound, loop: true });
+      const out = context.createMediaStreamDestination();
+      source.connect(out);
+      source.start();
+      return out.stream;
+    };
+  });
+  await signIn(page);
+  await page.getByRole("link", { name: /^회의/ }).click();
+  await page.getByRole("button", { name: "소리 확인" }).click();
+  await expect(page.getByText("주변 소리가 커서 잘못 받아쓸 수 있습니다.")).toBeVisible({ timeout: 10_000 });
+  await page.getByText("참석한 사람 모두에게").click();
+  await page.getByRole("button", { name: "녹음 시작" }).click();
+  await expect(page.getByText("주변 소리가 커서 잘못 받아쓸 수 있습니다.")).toBeVisible({ timeout: 10_000 });
+  await page.getByRole("button", { name: "녹음 끝내기" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "녹음 끝내기" }).click();
+  await expect(page.getByText("주변 소리가 커서 잘못 받아쓴 말이 많을 수 있습니다.")).toBeVisible({ timeout: 20_000 });
+});
+
 test("a lost connection loses no sound", async ({ page }) => {
   let cut = false;
   let line: { close: () => Promise<void> } | undefined;

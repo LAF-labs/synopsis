@@ -5,6 +5,7 @@ import socket
 import numpy as np
 import pytest
 from synopsis import config, netguard
+from synopsis.audio import RATE, noisy
 from synopsis.config import Config, local_time
 from synopsis.export import mask
 from synopsis.relay import open_way
@@ -162,3 +163,16 @@ def test_the_relay_opens_only_to_private_servers():
 
     assert asyncio.run(ask("127.0.0.1:{port}")) == b"hello hi"
     assert asyncio.run(ask("8.8.8.8:{port}")) == b""
+
+
+def test_a_loud_room_is_told_from_a_quiet_one():
+    chance = np.random.default_rng(1)
+    voice = np.repeat(np.tile([1.0, 1.0, 1.0, 0.0], 10), RATE // 2) * 0.1 * np.sin(np.arange(20 * RATE) * 0.1)
+
+    def room(noise):
+        return (voice + chance.normal(0, noise, len(voice))).astype(np.float32)
+
+    assert not noisy(room(0.002)) and noisy(room(0.02))
+    assert not noisy(room(0.0002) * 0.05)  # a quiet recording is not a loud room
+    assert not noisy(voice.astype(np.float32))  # nor is one with the microphone off between the sentences
+    assert not noisy(room(0.02)[: 3 * RATE])  # too short to tell
