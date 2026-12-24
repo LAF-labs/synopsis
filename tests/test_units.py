@@ -14,7 +14,7 @@ from synopsis.relay import open_way
 from synopsis.speech.asr import clean
 from synopsis.speech.diarize import FRAME_MS, Pyannote, join_alike, segments, speech_map
 from synopsis.writer.llm import Writer, WriterError
-from synopsis.writer.notes import CHANGED, Line, _relevant, split, tidy, write_note
+from synopsis.writer.notes import CHANGED, Item, Line, _relevant, _without_repeats, split, tidy, write_note
 
 
 @pytest.fixture(autouse=True)
@@ -260,12 +260,39 @@ def test_joining_the_parts_of_a_long_talk_loses_nothing():
 
 def test_what_the_parts_share_is_written_once():
     parts = [[("벨트를 모두 바꾸기로 함", [14])], [("벨트를 전부 바꾸기로 함", [14, 15])]]
-    assert long_note(parts)[0] == [("벨트를 모두 바꾸기로 함", [14, 15], False)]
+    assert long_note(parts, lambda a, b: "같음")[0] == [("벨트를 전부 바꾸기로 함", [14, 15], False)]
 
 
 def test_a_corrected_date_is_not_taken_for_a_repeat():
     parts = [[("출시일을 1월 12일로 정함", [14])], [("출시일을 1월 19일로 정함", [14, 20])]]
     assert [text for text, *_ in long_note(parts)[0]] == ["출시일을 1월 12일로 정함", "출시일을 1월 19일로 정함"]
+
+
+def test_a_decision_that_was_taken_back_is_the_one_that_counts():
+    parts = [
+        [("출시일을 1월 12일로 정함", [2])],
+        [("출시일을 1월 19일로 정함", [16])],
+        [("출시일을 1월 12일로 정함", [30])],
+    ]
+    assert long_note(parts, lambda a, b: "바뀜")[0] == [
+        ("출시일을 1월 19일로 정함", [16], True),
+        ("출시일을 1월 12일로 정함", [2, 30], False),
+    ]
+
+
+def test_rows_with_other_facts_both_stay_whatever_the_model_says():
+    parts = [[("아침에 혈압약 5mg을 복용함", [2])], [("저녁에 혈압약 10mg을 복용함", [16])]]
+    items, writer = long_note(parts, lambda a, b: "같음")
+    assert writer.asked and len(items) == 2
+
+
+def test_who_and_when_are_facts_too():
+    friday = Item("tasks", "견적서 받기", [40], {"due": "금요일까지", "who": ""})
+    monday = Item("tasks", "견적서 받기", [40, 44], {"due": "월요일까지", "who": "김 대리"})
+    unsaid = Item("tasks", "견적서 받기", [44], {"due": "", "who": "김 대리"})
+    assert len(_without_repeats([(0, friday), (1, monday)])) == 2
+    [(_, item)] = _without_repeats([(0, friday), (1, unsaid)])
+    assert item.extra == {"due": "금요일까지", "who": "김 대리"} and item.cites == [40, 44]
 
 
 def test_the_same_words_in_every_part_are_written_once():

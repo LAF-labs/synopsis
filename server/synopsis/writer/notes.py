@@ -231,27 +231,27 @@ Numbered = list[tuple[int, Item]]  # with the part of the talk that it comes fro
 
 
 def _without_repeats(rows: Numbered) -> Numbered:
-    """The parts overlap by a few lines, so what is said there is written twice."""
+    """The same words in several parts, once. The last place counts: a decision may have been taken back again."""
     kept: Numbered = []
     for part, item in rows:
-        twin = next((x for p, x in kept if p != part and _same(x, item)), None)
+        twin = next((k for k in kept if k[0] != part and k[1].text == item.text and _agree(k[1], item)), None)
         if twin:
-            twin.cites = sorted({*twin.cites, *item.cites})
-            twin.extra = item.extra | twin.extra
-        else:
-            kept.append((part, item))
+            kept.remove(twin)
+            _take_in(item, twin[1])
+        kept.append((part, item))
     return kept
 
 
-def _same(one: Item, other: Item) -> bool:
-    """Only what is beyond doubt: a corrected date must not pass for a repeat."""
-    a, b = (" ".join([i.text, *i.extra.values()]) for i in (one, other))
-    if a == b:
-        return True
-    if not set(one.cites) & set(other.cites) or _HARD.findall(a) != _HARD.findall(b):
-        return False
-    x, y = pairs(one.text), pairs(other.text)
-    return len(x & y) >= 0.6 * max(len(x), len(y), 1)
+def _agree(one: Item, other: Item) -> bool:
+    """Whether one row can stand for the other: nothing in it that is a different fact."""
+    return _HARD.findall(one.text) == _HARD.findall(other.text) and all(
+        other.extra[k] == v for k, v in one.extra.items() if v and other.extra.get(k)
+    )
+
+
+def _take_in(item: Item, gone: Item) -> None:
+    item.cites = sorted({*gone.cites, *item.cites})
+    item.extra = gone.extra | {k: v for k, v in item.extra.items() if v}
 
 
 def _alike(rows: Numbered) -> list[tuple[int, int]]:
@@ -277,9 +277,9 @@ def _settle(writer: Writer, system: str, rows: Numbered, in_order: bool) -> list
     judged = _judge(writer, system, items, _alike(rows)[:100])
     instead: dict[int, int] = {}  # the row that stands for one that went
     for a, b in judged["같음"]:
-        if not {a, b} & instead.keys():
-            items[b].cites = sorted({*items[a].cites, *items[b].cites})
-            items[b].extra = items[a].extra | items[b].extra
+        # The model may be wrong: rows with other numbers, people or dates both stay
+        if not {a, b} & instead.keys() and _agree(items[a], items[b]):
+            _take_in(items[b], items[a])
             instead[a] = b
     for a, b in judged["바뀜"] if in_order else []:
         while a in instead:
