@@ -1,0 +1,263 @@
+"""Who spoke when."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Protocol
+
+import numpy as np
+
+from ..audio import RATE
+from ..config import Config
+from .models import model_path
+
+FRAME_MS = 20  # resolution of the speaker map
+
+Turn = tuple[int, int, int]  # start ms, end ms, speaker
+
+
+class Diarizer(Protocol):
+    name: str
+
+    def turns(self, samples: np.ndarray, speakers: int, progress: Callable[[float], None]) -> list[Turn]: ...
+
+
+class Pyannote:
+    """Finds the number of speakers by comparing voices over the whole recording."""
+
+    name = "pyannote 3.0 + 3D-Speaker"
+
+    def __init__(self, cfg: Config):
+        self._cfg = cfg
+
+    def turns(self, samples: np.ndarray, speakers: int, progress: Callable[[float], None]) -> list[Turn]:
+        import sherpa_onnx as so
+
+        config = so.OfflineSpeakerDiarizationConfig(
+            segmentation=so.OfflineSpeakerSegmentationModelConfig(
+                pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(
+                    model=str(model_path(self._cfg.models_dir, "segmentation"))
+                ),
+                num_threads=self._cfg.threads,
+            ),
+            embedding=so.SpeakerEmbeddingExtractorConfig(
+                model=str(model_path(self._cfg.models_dir, "embedding")), num_threads=self._cfg.threads
+            ),
+            clustering=so.FastClusteringConfig(num_clusters=speakers or -1, threshold=0.6),
+            min_duration_on=0.2,
+            min_duration_off=0.4,
+        )
+
+        def step(done: int, total: int) -> int:
+            progress(done / max(1, total))
+            return 0
+
+        result = so.OfflineSpeakerDiarization(config).process(samples, callback=step)
+        return [(int(r.start * 1000), int(r.end * 1000), r.speaker) for r in result.sort_by_start_time()]
+
+
+class Nemotron:
+    """Follows up to eight speakers as they speak, so it also works during a recording."""
+
+    name = "NVIDIA Nemotron 3 Diarization"
+
+    def __init__(self, cfg: Config):
+        self._cfg = cfg
+        self._model = str(model_path(cfg.models_dir, "nemotron"))
+        self._threads = cfg.threads
+
+    @staticmethod
+    def supported() -> bool:
+        import sherpa_onnx as so
+
+        return hasattr(so, "OnlineSpeakerDiarization")
+
+    def follow(self, chunk_ms: int = 720) -> Follower:
+        return Follower(self._model, self._threads, chunk_ms)
+
+    def turns(self, samples: np.ndarray, speakers: int, progress: Callable[[float], None]) -> list[Turn]:
+        follower = self.follow(27_200)
+        for start in range(0, len(samples), RATE * 10):
+            follower.feed(samples[start : start + RATE * 10])
+            progress(start / len(samples))
+        follower.finish()
+        turns = follower.turns()
+        found = len({t[2] for t in turns})
+        if speakers and found > speakers:
+            return merge_voices(self._cfg, samples, turns, speakers)
+        if speakers and found < speakers:  # it cannot be told how many there are, the other method can
+            return Pyannote(self._cfg).turns(samples, speakers, progress)
+        return turns
+
+
+def merge_voices(cfg: Config, samples: np.ndarray, turns: list[Turn], speakers: int) -> list[Turn]:
+    """Join the voices that sound most alike until as many are left as there were people."""
+    import sherpa_onnx as so
+
+    extractor = so.SpeakerEmbeddingExtractor(
+        so.SpeakerEmbeddingExtractorConfig(model=str(model_path(cfg.models_dir, "embedding")), num_threads=cfg.threads)
+    )
+
+    def voice(speaker: int) -> np.ndarray:
+        stream = extractor.create_stream()
+        left = RATE * 60  # a minute is plenty
+        for a, b, _ in sorted((t for t in turns if t[2] == speaker), key=lambda t: t[0] - t[1]):
+            piece = samples[a * RATE // 1000 : b * RATE // 1000][:left]
+            stream.accept_waveform(RATE, piece)
+            left -= len(piece)
+            if left <= 0:
+                break
+        stream.input_finished()
+        if not extractor.is_ready(stream):
+            return np.zeros(extractor.dim)
+        v = np.asarray(extractor.compute(stream))
+        return v / (np.linalg.norm(v) or 1)
+
+    return join_alike(turns, {s: voice(s) for s in {t[2] for t in turns}}, speakers)
+
+
+def join_alike(turns: list[Turn], voices: dict[int, np.ndarray], speakers: int) -> list[Turn]:
+    spoken = {s: sum(b - a for a, b, who in turns if who == s) for s in voices}
+    into = {s: s for s in voices}
+    left = set(voices)
+    while len(left) > max(1, speakers):
+        one, two = max(
+            ((a, b) for a in left for b in left if a < b), key=lambda pair: float(voices[pair[0]] @ voices[pair[1]])
+        )
+        keep, gone = (one, two) if spoken[one] >= spoken[two] else (two, one)
+        spoken[keep] += spoken[gone]
+        left.remove(gone)
+        into = {s: keep if to == gone else to for s, to in into.items()}
+    return [(a, b, into[s]) for a, b, s in turns]
+
+
+class Follower:
+    """Streaming speaker map for one recording."""
+
+    def __init__(self, model: str, threads: int, chunk_ms: int):
+        import sherpa_onnx as so
+
+        self._diarizer = so.OnlineSpeakerDiarization(
+            so.OnlineSpeakerDiarizationConfig(model=model, chunk_size_ms=chunk_ms, num_threads=threads)
+        )
+        self._stream = self._diarizer.create_stream()
+        self._masks: list[np.ndarray] = []
+        self._shift_ms = 10.0
+
+    def feed(self, samples: np.ndarray) -> None:
+        self._stream.accept_waveform(RATE, samples)
+        self._drain()
+
+    def finish(self) -> None:
+        self._stream.input_finished()
+        self._drain()
+
+    def _drain(self) -> None:
+        while self._diarizer.is_ready(self._stream):
+            self._diarizer.decode_stream(self._stream)
+            result = self._diarizer.get_result(self._stream)
+            self._shift_ms = result.frame_shift * 1000
+            self._masks.append(np.asarray(list(result.speaker_activity), np.uint8))
+
+    def _activity(self) -> np.ndarray:
+        if len(self._masks) > 1:
+            self._masks = [np.concatenate(self._masks)]
+        return self._masks[0] if self._masks else np.zeros(0, np.uint8)
+
+    def speaker_between(self, start_ms: int, end_ms: int) -> int | None:
+        """The person who spoke most in this stretch."""
+        part = self._activity()[int(start_ms / self._shift_ms) : int(end_ms / self._shift_ms)]
+        counts = [int(np.count_nonzero(part & (1 << s))) for s in range(8)]
+        return int(np.argmax(counts)) if any(counts) else None
+
+    def turns(self) -> list[Turn]:
+        activity, found = self._activity(), []
+        for speaker in range(8):
+            on = np.concatenate([[0], (activity >> speaker) & 1, [0]]).astype(np.int8)
+            edges = np.diff(on)
+            for a, b in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True):
+                found.append((int(a * self._shift_ms), int(b * self._shift_ms), speaker))
+        return sorted(found)
+
+
+def make_diarizer(cfg: Config) -> Diarizer:
+    kind = cfg.diarizer
+    if kind == "auto":
+        try:
+            ready = Nemotron.supported() and model_path(cfg.models_dir, "nemotron").exists()
+        except FileNotFoundError:
+            ready = False
+        kind = "nemotron" if ready else "pyannote"
+    return Nemotron(cfg) if kind == "nemotron" else Pyannote(cfg)
+
+
+def speech_map(turns: list[Turn], voiced: list[tuple[int, int]], length_ms: int) -> np.ndarray:
+    """One speaker per frame (-1 for silence).
+
+    When two people talk at once the one who was already speaking keeps the floor. Speech that no
+    speaker was found for goes to the nearest one, so that no words are lost.
+    """
+    frames = length_ms // FRAME_MS + 1
+    floor = np.full(frames, -1, np.int16)
+    for start, end, speaker in sorted(turns):
+        part = floor[start // FRAME_MS : end // FRAME_MS + 1]
+        part[part == -1] = speaker
+    for start, end in voiced:
+        a, b = start // FRAME_MS, min(frames, end // FRAME_MS + 1)
+        part = floor[a:b]
+        lost = np.flatnonzero(part == -1)
+        if not len(lost):
+            continue
+        known = np.flatnonzero(part != -1)
+        if len(known):
+            nearest = known[np.abs(lost[:, None] - known[None, :]).argmin(axis=1)]
+            part[lost] = part[nearest]
+        else:
+            before = floor[:a][floor[:a] != -1]
+            part[lost] = before[-1] if len(before) else 0
+    return floor
+
+
+def segments(floor: np.ndarray, energy: np.ndarray, max_ms: int = 28_000, join_ms: int = 700) -> list[Turn]:
+    """Cut the map into stretches of one speaker that a speech model can take in one go."""
+    runs: list[list[int]] = []
+    edges = np.flatnonzero(np.diff(floor)) + 1
+    for a, b in zip(np.concatenate([[0], edges]), np.concatenate([edges, [len(floor)]]), strict=True):
+        if floor[a] >= 0:
+            runs.append([int(a), int(b), int(floor[a])])
+    # A blip shorter than a syllable inside someone else's speech is noise in the map, not a turn.
+    kept: list[list[int]] = []
+    for i, run in enumerate(runs):
+        short = (run[1] - run[0]) * FRAME_MS < 200
+        touches = [r for r in (runs[i - 1] if i else None, runs[i + 1] if i + 1 < len(runs) else None) if r]
+        if short and any(r[0] == run[1] or r[1] == run[0] for r in touches):
+            if kept and kept[-1][1] == run[0]:
+                kept[-1][1] = run[1]
+            else:
+                runs[i + 1][0] = run[0]
+            continue
+        kept.append(run)
+    joined: list[list[int]] = []
+    for run in kept:
+        last = joined[-1] if joined else None
+        if last and last[2] == run[2] and (run[0] - last[1]) * FRAME_MS <= join_ms:
+            last[1] = run[1]
+        else:
+            joined.append(run)
+    out: list[Turn] = []
+    for a, b, speaker in joined:
+        while (b - a) * FRAME_MS > max_ms:
+            low, high = a + int(max_ms * 0.5 / FRAME_MS), a + max_ms // FRAME_MS
+            cut = low + int(np.argmin(energy[low:high])) if high <= len(energy) else high
+            out.append((a * FRAME_MS, cut * FRAME_MS, speaker))
+            a = cut
+        out.append((a * FRAME_MS, b * FRAME_MS, speaker))
+    return [t for t in out if t[1] - t[0] >= 120]
+
+
+def frame_energy(samples: np.ndarray) -> np.ndarray:
+    """Loudness per frame, smoothed over 100 ms."""
+    step = RATE * FRAME_MS // 1000
+    whole = samples[: len(samples) // step * step].reshape(-1, step)
+    power = np.sqrt((whole**2).mean(axis=1) + 1e-12)
+    return np.convolve(power, np.ones(5) / 5, mode="same")

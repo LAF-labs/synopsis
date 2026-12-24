@@ -1,0 +1,79 @@
+"""Talks to a local language model server over the OpenAI chat API."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx
+
+from ..config import Config
+from ..netguard import PublicAddressError, require_private
+
+
+class WriterError(RuntimeError):
+    pass
+
+
+class Writer:
+    def __init__(self, cfg: Config):
+        self._cfg = cfg
+        headers = {"Authorization": f"Bearer {cfg.llm_key}"} if cfg.llm_key else {}
+        self._http = httpx.Client(timeout=httpx.Timeout(cfg.llm_timeout, connect=5), headers=headers, trust_env=False)
+
+    @property
+    def budget(self) -> int:
+        """Characters of transcript that fit in one request, leaving room for the form and the answer.
+
+        Korean takes roughly one token per 1.5 characters with current models; 1.1 is on the safe side.
+        """
+        return max(2000, int((self._cfg.llm_context * 0.62 - 900) * 1.1))
+
+    def ready(self) -> str | None:
+        """None when the server answers, otherwise what is wrong."""
+        try:
+            self._http.get(f"{require_private(self._cfg.llm_url)}/models", timeout=3).raise_for_status()
+        except (httpx.HTTPError, ConnectionError, RuntimeError) as e:
+            return str(e) or type(e).__name__
+        return None
+
+    def ask(self, system: str, prompt: str, schema: dict[str, Any]) -> dict[str, Any]:
+        """One request whose answer must match the schema."""
+        body = {
+            "model": self._cfg.llm_model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+            "temperature": 0.1,
+            "max_tokens": max(1024, int(self._cfg.llm_context * 0.3)),
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "answer", "strict": True, "schema": schema},
+            },
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        problem = ""
+        for _ in range(2):
+            try:
+                reply = self._http.post(f"{require_private(self._cfg.llm_url)}/chat/completions", json=body)
+                reply.raise_for_status()
+                choice = reply.json()["choices"][0]
+                return json.loads(_strip(choice["message"]["content"] or ""))
+            except httpx.HTTPStatusError as e:
+                problem = f"정리 모델이 오류를 냈습니다 ({e.response.status_code})."
+                if e.response.status_code < 500:
+                    break
+            except PublicAddressError as e:
+                raise WriterError(str(e)) from e
+            except (httpx.HTTPError, ConnectionError) as e:
+                raise WriterError("정리 모델에 연결할 수 없습니다. 관리자에게 모델 서버를 확인해 달라고 하세요.") from e
+            except (ValueError, KeyError, IndexError):
+                problem = "정리 모델의 답을 읽을 수 없습니다."
+                body["temperature"] = 0.4
+        raise WriterError(problem)
+
+
+def _strip(content: str) -> str:
+    """Some servers wrap JSON in a thinking block or a code fence."""
+    if "</think>" in content:
+        content = content.split("</think>", 1)[1]
+    start, end = content.find("{"), content.rfind("}")
+    return content[start : end + 1]

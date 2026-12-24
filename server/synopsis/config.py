@@ -1,0 +1,72 @@
+"""Settings, read once from SYNOPSIS_* environment variables."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+
+def _env(name: str, default: str) -> str:
+    return os.environ.get(f"SYNOPSIS_{name}", default).strip()
+
+
+def _flag(name: str, default: bool) -> bool:
+    return _env(name, "1" if default else "0").lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class Config:
+    data_dir: Path = field(default_factory=lambda: Path(_env("DATA_DIR", "./data")).resolve())
+    # Keep this file on another disk than data_dir when possible: without it the data cannot be read.
+    key_file: Path = field(
+        default_factory=lambda: Path(_env("KEY_FILE", "") or Path(_env("DATA_DIR", "./data")) / "master.key").resolve()
+    )
+    models_dir: Path = field(default_factory=lambda: Path(_env("MODELS_DIR", "./models")).resolve())
+    web_dir: Path = field(default_factory=lambda: Path(_env("WEB_DIR", "./web/dist")).resolve())
+
+    # Speech: whisper | qwen3 (both in-process, CPU) | openai (a local GPU server)
+    asr: str = field(default_factory=lambda: _env("ASR", "whisper"))
+    asr_url: str = field(default_factory=lambda: _env("ASR_URL", "").rstrip("/"))
+    asr_model: str = field(default_factory=lambda: _env("ASR_MODEL", "whisper-large-v3"))
+    # Speakers: auto | nemotron | pyannote
+    diarizer: str = field(default_factory=lambda: _env("DIARIZER", "auto"))
+    threads: int = field(default_factory=lambda: int(_env("THREADS", str(max(1, (os.cpu_count() or 2) - 1)))))
+
+    # Writing: any server that speaks the OpenAI chat API (vLLM, llama.cpp, Ollama...)
+    llm_url: str = field(default_factory=lambda: _env("LLM_URL", "http://127.0.0.1:8080/v1").rstrip("/"))
+    llm_model: str = field(default_factory=lambda: _env("LLM_MODEL", "local"))
+    llm_key: str = field(default_factory=lambda: _env("LLM_KEY", ""))
+    llm_context: int = field(default_factory=lambda: int(_env("LLM_CONTEXT", "16384")))
+    llm_timeout: float = field(default_factory=lambda: float(_env("LLM_TIMEOUT", "900")))
+
+    # Model servers must be on a private address unless this is turned on.
+    allow_public_models: bool = field(default_factory=lambda: _flag("ALLOW_PUBLIC_MODELS", False))
+    # Browsers only allow the microphone over HTTPS or on localhost, so secure cookies are the default.
+    insecure_http: bool = field(default_factory=lambda: _flag("INSECURE_HTTP", False))
+    session_hours: float = field(default_factory=lambda: float(_env("SESSION_HOURS", "10")))
+    timezone: str = field(default_factory=lambda: _env("TIMEZONE", "Asia/Seoul"))  # of dates in papers
+    max_upload_mb: int = field(default_factory=lambda: int(_env("MAX_UPLOAD_MB", "2048")))
+
+
+_config: Config | None = None
+
+
+def config() -> Config:
+    global _config
+    if _config is None:
+        _config = Config()
+    return _config
+
+
+def local_time(at: float) -> datetime:
+    """A moment as the clock on the wall shows it. A server or container often runs on UTC."""
+    return datetime.fromtimestamp(at, ZoneInfo(config().timezone))
+
+
+def reset(new: Config | None = None) -> None:
+    """Replace the settings (tests only)."""
+    global _config
+    _config = new

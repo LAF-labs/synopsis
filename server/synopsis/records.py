@@ -1,0 +1,385 @@
+"""Records: access rules, storage and everything the pages read or change."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .audio import BYTES_PER_MS
+from .config import Config
+from .db import Database, dumps, new_id, now
+from .vault import SealedFile, Vault
+
+NEW, RECORDING, PAUSED, WORKING, READY, FAILED = "new", "recording", "paused", "working", "ready", "failed"
+
+# What a person may do with a record. `note`: read what was written, but not the words, the voices or the sound.
+LEVELS = {"note": 1, "view": 2, "edit": 3, "own": 4}
+NAMES = {level: name for name, level in LEVELS.items()}
+
+DEFAULTS: dict[str, Any] = {
+    "trash_days": 14,  # deleted records can be restored for this long
+    "audio_days": 0,  # 0: keep the audio
+    "record_days": 0,  # 0: keep the record
+    "consent_required": True,
+    "place": "",  # shown on the sign-in page and in exports
+}
+
+
+# Whether a person (named twice) may also read the words of record r, not only its note
+WORDS = "(r.owner_id = ? OR EXISTS (SELECT 1 FROM reach a WHERE a.record_id = r.id AND a.user_id = ? AND a.level > 1))"
+
+
+def form_of(template: dict[str, Any]) -> str:
+    """What a record keeps of the form it was written with."""
+    return dumps({k: template[k] for k in ("id", "name", "roles", "sections", "tone")})
+
+
+def correct(text: str, fixes: dict[str, str]) -> str:
+    """Put right what was misheard, all in one pass. A right word stays as it is, even when it contains a wrong one."""
+    if not fixes:
+        return text
+    known = sorted({*fixes, *fixes.values()}, key=len, reverse=True)
+    return re.sub("|".join(map(re.escape, known)), lambda m: fixes.get(m[0], m[0]), text)
+
+
+class NotFound(LookupError):
+    """Also raised when the user has no access, so that records of others stay invisible."""
+
+
+class Store:
+    def __init__(self, cfg: Config, db: Database, vault: Vault):
+        self.cfg, self.db, self.vault = cfg, db, vault
+
+    # ---- settings
+
+    def settings(self) -> dict[str, Any]:
+        saved = {r["key"]: json.loads(r["value"]) for r in self.db.all("SELECT * FROM settings")}
+        return DEFAULTS | {k: v for k, v in saved.items() if k in DEFAULTS}
+
+    def save_settings(self, values: dict[str, Any]) -> None:
+        with self.db.write() as con:
+            for key, value in values.items():
+                con.execute("INSERT OR REPLACE INTO settings VALUES (?, ?)", (key, dumps(value)))
+
+    # ---- access
+
+    def access(self, record_id: str, user: dict[str, Any], need: str = "view") -> dict[str, Any]:
+        """The record, if the user reaches it at that level. Administrators get no special access."""
+        record = self.db.one("SELECT * FROM records WHERE id = ?", record_id)
+        if not record:
+            raise NotFound
+        if record["owner_id"] == user["id"]:
+            return record | {"access": "own"}
+        level = self.db.value("SELECT max(level) FROM reach WHERE record_id = ? AND user_id = ?", record_id, user["id"])
+        if not level or record["deleted_at"]:
+            raise NotFound
+        if level < LEVELS[need]:
+            raise PermissionError(
+                "정리만 볼 수 있는 기록입니다." if level == LEVELS["note"] else "이 기록을 바꿀 권한이 없습니다."
+            )
+        return record | {"access": NAMES[level]}
+
+    # ---- create and list
+
+    def create(
+        self,
+        owner_id: str,
+        template: dict[str, Any],
+        *,
+        title: str,
+        context: str,
+        consent: dict[str, Any],
+        speakers: int,
+        other_language: str = "",
+        recorded_at: float | None = None,
+    ) -> str:
+        record_id, at = new_id(), now()
+        self.db.run(
+            "INSERT INTO records (id, owner_id, title, titled, template, status, recorded_at, speakers_hint,"
+            " context, other_language, consent, file_key, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            record_id,
+            owner_id,
+            title or f"{template['name']} 기록",
+            int(bool(title)),
+            form_of(template),
+            NEW,
+            recorded_at or at,
+            speakers,
+            context,
+            other_language,
+            dumps(consent),
+            self.vault.new_record_key(),
+            at,
+            at,
+        )
+        return record_id
+
+    def listing(self, user_id: str, *, query: str = "", trash: bool = False, folder: str = "") -> list[dict[str, Any]]:
+        where = (
+            "r.owner_id = ? AND r.deleted_at IS NOT NULL"
+            if trash
+            else (
+                "r.deleted_at IS NULL AND (r.owner_id = ? OR r.id IN (SELECT record_id FROM reach WHERE user_id = ?))"
+            )
+        )
+        args: list[Any] = [user_id] if trash else [user_id, user_id]
+        if folder:
+            where += " AND r.id IN (SELECT record_id FROM folder_records WHERE folder_id = ?)"
+            args.append(folder)
+        words = query.split()
+        for word in words:
+            like = "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
+            where += (
+                " AND (r.title LIKE ? ESCAPE '\\' OR r.gist LIKE ? ESCAPE '\\'"
+                " OR EXISTS (SELECT 1 FROM items i WHERE i.record_id = r.id AND i.text LIKE ? ESCAPE '\\')"
+                f" OR ({WORDS} AND EXISTS (SELECT 1 FROM utterances u WHERE u.record_id = r.id"
+                " AND (u.text LIKE ? ESCAPE '\\' OR u.translated LIKE ? ESCAPE '\\'))))"
+            )
+            args += [like] * 3 + [user_id] * 2 + [like] * 2
+        rows = self.db.all(
+            "SELECT r.id, r.title, r.gist, r.status, r.step, r.progress, r.recorded_at, r.duration_ms, r.deleted_at,"
+            f" r.template, r.owner_id, o.name AS owner_name, {WORDS} AS words,"
+            " (SELECT count(*) FROM items i WHERE i.record_id = r.id AND i.sheet = 0) AS items,"
+            " (SELECT count(*) FROM items i WHERE i.record_id = r.id AND i.sheet = 0 AND i.checked_at IS NOT NULL) AS checked"
+            f" FROM records r JOIN users o ON o.id = r.owner_id WHERE {where} ORDER BY r.recorded_at DESC LIMIT 500",
+            user_id,
+            user_id,
+            *args,
+        )
+        for row in rows:
+            form = json.loads(row.pop("template"))
+            row |= {"form": form["name"], "form_id": form["id"], "mine": row.pop("owner_id") == user_id}
+            row["shape"] = self.shape(row["id"], row["duration_ms"])
+            if row.pop("words") and words:
+                row["hit"] = self._hit(row["id"], words[0])
+        return rows
+
+    def shape(self, record_id: str, duration_ms: int, bins: int = 96) -> list[int]:
+        """Who speaks in each slice of the talk: 0 for nobody, otherwise the speaker's place from 1."""
+        if not duration_ms:
+            return []
+        grid = np.zeros((9, bins))
+        for u in self.db.all("SELECT start_ms, end_ms, speaker FROM utterances WHERE record_id = ?", record_id):
+            a, b = u["start_ms"] * bins / duration_ms, u["end_ms"] * bins / duration_ms
+            for i in range(int(a), min(bins, int(b) + 1)):
+                grid[min(8, (u["speaker"] or 0) + 1), i] += max(0.0, min(b, i + 1) - max(a, i))
+        best = grid.argmax(axis=0)
+        return [int(best[i]) if grid[:, i].max() > 0.15 else 0 for i in range(bins)]
+
+    def _hit(self, record_id: str, word: str) -> dict[str, Any] | None:
+        like = "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
+        return self.db.one(
+            "SELECT id, start_ms, text FROM utterances WHERE record_id = ?"
+            " AND (text LIKE ? ESCAPE '\\' OR translated LIKE ? ESCAPE '\\') ORDER BY start_ms LIMIT 1",
+            record_id,
+            like,
+            like,
+        )
+
+    # ---- one record
+
+    def full(self, record: dict[str, Any]) -> dict[str, Any]:
+        rid = record["id"]
+        out = {k: v for k, v in record.items() if k not in ("file_key", "template", "consent", "owner_id")}
+        out["form"] = json.loads(record["template"])
+        out["consent"] = json.loads(record["consent"])
+        out["owner_name"] = self.db.value("SELECT name FROM users WHERE id = ?", record["owner_id"])
+        out["speakers"] = self.db.all("SELECT idx, name, guess FROM speakers WHERE record_id = ? ORDER BY idx", rid)
+        out["utterances"] = self.db.all(
+            "SELECT id, start_ms, end_ms, speaker, text, translated, hidden, edited_at IS NOT NULL AS edited FROM utterances"
+            " WHERE record_id = ? ORDER BY start_ms, id",
+            rid,
+        )
+        out["notes"] = self.db.all(
+            "SELECT n.id, n.at_ms, n.kind, n.text, u.name AS by FROM notes n JOIN users u ON u.id = n.user_id"
+            " WHERE record_id = ? ORDER BY at_ms, n.id",
+            rid,
+        )
+        out["items"] = self.items(rid)
+        out["questions"] = [
+            q | {"answer": json.loads(q["answer"])}
+            for q in self.db.all("SELECT id, question, answer, created_at FROM questions WHERE record_id = ?", rid)
+        ]
+        out["passages"] = self.passages(rid)
+        out["sheets"] = [
+            s | {"form": json.loads(s.pop("template"))}
+            for s in self.db.all(
+                "SELECT id, template, gist, stale, error FROM sheets WHERE record_id = ? ORDER BY id", rid
+            )
+        ]
+        out["pending"] = self.pending(rid)
+        if record["access"] == "note":
+            hidden = {u["id"] for u in out["utterances"] if u["hidden"]}
+            out["items"] = [i for i in out["items"] if not i["cites"] or set(i["cites"]) - hidden]
+            out |= {k: [] for k in ("utterances", "notes", "questions", "passages")} | {"audio": "none", "context": ""}
+            out["items"] = [i | {"cites": []} for i in out["items"]]
+        return out
+
+    def passages(self, record_id: str) -> list[dict[str, Any]]:
+        rows = self.db.all(
+            "SELECT id, start_ms, title, points FROM passages WHERE record_id = ? ORDER BY start_ms, id", record_id
+        )
+        return [r | {"points": json.loads(r["points"])} for r in rows]
+
+    def pending(self, record_id: str) -> list[str]:
+        """What is still being written: `note`, `passages`, `translation` or `sheet 3`."""
+        rows = self.db.all("SELECT kind, sheet FROM jobs WHERE record_id = ? ORDER BY id", record_id)
+        return [f"sheet {r['sheet']}" if r["kind"] == "sheet" else r["kind"] for r in rows]
+
+    def items(self, record_id: str) -> list[dict[str, Any]]:
+        rows = self.db.all(
+            "SELECT i.id, i.sheet, i.section, i.text, i.extra, i.cites, i.flags, i.edited, i.checked_at, u.name AS checked_by"
+            " FROM items i LEFT JOIN users u ON u.id = i.checked_by WHERE i.record_id = ? ORDER BY i.pos, i.id",
+            record_id,
+        )
+        return [r | {k: json.loads(r[k]) for k in ("extra", "cites", "flags")} for r in rows]
+
+    def touch(self, record_id: str, **values: Any) -> None:
+        values["updated_at"] = now()
+        names = ", ".join(f"{k} = ?" for k in values)
+        self.db.run(f"UPDATE records SET {names} WHERE id = ?", *values.values(), record_id)
+
+    # ---- transcript edits
+
+    def edit_utterance(self, record_id: str, utterance_id: int, user_id: str, **values: Any) -> None:
+        names = ", ".join(f"{k} = ?" for k in values)
+        with self.db.write() as con:
+            done = con.execute(
+                f"UPDATE utterances SET {names}, edited_by = ?, edited_at = ? WHERE id = ? AND record_id = ?",
+                (*values.values(), user_id, now(), utterance_id, record_id),
+            )
+            if not done.rowcount:
+                raise NotFound
+            if "text" in values:
+                con.execute("UPDATE utterances SET translated = '' WHERE id = ?", (utterance_id,))
+            if "speaker" in values:
+                con.execute(
+                    "INSERT OR IGNORE INTO speakers (record_id, idx) VALUES (?, ?)", (record_id, values["speaker"])
+                )
+            self._mark_stale(con, record_id)
+
+    def split_utterance(self, record_id: str, utterance_id: int, at: int, user_id: str) -> int:
+        """Cut one utterance in two at a letter. The time is shared out by length."""
+        with self.db.write() as con:
+            u = self.db.one("SELECT * FROM utterances WHERE id = ? AND record_id = ?", utterance_id, record_id)
+            if not u:
+                raise NotFound
+            head, tail = u["text"][:at].rstrip(), u["text"][at:].lstrip()
+            if not head or not tail:
+                raise ValueError("문장 가운데에서만 나눌 수 있습니다.")
+            middle = u["start_ms"] + int((u["end_ms"] - u["start_ms"]) * at / len(u["text"]))
+            con.execute(
+                "UPDATE utterances SET text = ?, translated = '', end_ms = ?, edited_by = ?, edited_at = ? WHERE id = ?",
+                (head, middle, user_id, now(), utterance_id),
+            )
+            new = con.execute(
+                "INSERT INTO utterances (record_id, start_ms, end_ms, speaker, text, heard, hidden, edited_by, edited_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (record_id, middle, u["end_ms"], u["speaker"], tail, tail, u["hidden"], user_id, now()),
+            ).lastrowid
+            self._mark_stale(con, record_id)
+            return new
+
+    def replace_text(self, record_id: str, old: str, new: str, user_id: str) -> int:
+        """Correct a misheard word everywhere in the record, in the transcript and in the note."""
+        with self.db.write() as con:
+            count = 0
+            for u in self.db.all("SELECT id, text FROM utterances WHERE record_id = ?", record_id):
+                text = correct(u["text"], {old: new})
+                if text != u["text"]:
+                    count += u["text"].count(old)
+                    con.execute(
+                        "UPDATE utterances SET text = ?, translated = '', edited_by = ?, edited_at = ? WHERE id = ?",
+                        (text, user_id, now(), u["id"]),
+                    )
+            self._reword(con, record_id, lambda text: correct(text, {old: new}))
+            title = self.db.value("SELECT title FROM records WHERE id = ?", record_id)
+            con.execute("UPDATE records SET title = ? WHERE id = ?", (correct(title, {old: new}), record_id))
+            return count
+
+    def merge_speakers(self, record_id: str, source: int, target: int) -> None:
+        with self.db.write() as con:
+            con.execute(
+                "UPDATE utterances SET speaker = ? WHERE record_id = ? AND speaker = ?", (target, record_id, source)
+            )
+            con.execute("DELETE FROM speakers WHERE record_id = ? AND idx = ?", (record_id, source))
+            self._mark_stale(con, record_id)
+
+    def name_speaker(self, record_id: str, index: int, name: str) -> None:
+        """Name a speaker, in the note as well: it may call them by their number."""
+        label = re.compile(rf"화자 {index + 1}(?!\d)")
+        with self.db.write() as con:
+            con.execute("INSERT OR IGNORE INTO speakers (record_id, idx) VALUES (?,?)", (record_id, index))
+            con.execute("UPDATE speakers SET name = ? WHERE record_id = ? AND idx = ?", (name, record_id, index))
+            if not name:
+                return
+            self._reword(con, record_id, lambda text: label.sub(lambda _: name, text))
+
+    def _reword(self, con: Any, record_id: str, change: Callable[[str], str]) -> None:
+        """Change words in everything that was written about a talk."""
+        for i in self.db.all("SELECT id, text, extra FROM items WHERE record_id = ?", record_id):
+            extra = dumps({k: change(v) for k, v in json.loads(i["extra"]).items()})
+            con.execute("UPDATE items SET text = ?, extra = ? WHERE id = ?", (change(i["text"]), extra, i["id"]))
+        for p in self.passages(record_id):
+            points = dumps([x | {"text": change(x["text"])} for x in p["points"]])
+            con.execute("UPDATE passages SET title = ?, points = ? WHERE id = ?", (change(p["title"]), points, p["id"]))
+        for s in self.db.all("SELECT id, gist FROM sheets WHERE record_id = ?", record_id):
+            con.execute("UPDATE sheets SET gist = ? WHERE id = ?", (change(s["gist"]), s["id"]))
+        gist = self.db.value("SELECT gist FROM records WHERE id = ?", record_id)
+        con.execute("UPDATE records SET gist = ? WHERE id = ?", (change(gist), record_id))
+
+    @staticmethod
+    def _mark_stale(con: Any, record_id: str) -> None:
+        con.execute(
+            "UPDATE records SET stale = 1, updated_at = ? WHERE id = ?"
+            " AND EXISTS (SELECT 1 FROM items WHERE record_id = records.id AND sheet = 0)",
+            (now(), record_id),
+        )
+        con.execute("UPDATE sheets SET stale = 1 WHERE record_id = ?", (record_id,))
+
+    # ---- words the place uses
+
+    def terms(self) -> list[dict[str, Any]]:
+        rows = self.db.all("SELECT id, word, misheard, about FROM terms ORDER BY word")
+        return [r | {"misheard": json.loads(r["misheard"])} for r in rows]
+
+    def corrections(self) -> dict[str, str]:
+        return {wrong: t["word"] for t in self.terms() for wrong in t["misheard"]}
+
+    # ---- files
+
+    def _path(self, record_id: str, name: str) -> Path:
+        return self.cfg.data_dir / "audio" / record_id / name
+
+    def sealed(self, record: dict[str, Any], name: str, *, create: bool = False) -> SealedFile:
+        """`live`: raw samples while recording. `upload`: the file as sent. `play`: mp3 for listening."""
+        key = self.vault.unwrap(record["file_key"])
+        return SealedFile(self._path(record["id"], name), key, create=create, torn=name == "live")
+
+    def has_file(self, record_id: str, name: str) -> bool:
+        return self._path(record_id, name).exists()
+
+    def drop_file(self, record_id: str, name: str) -> None:
+        self._path(record_id, name).unlink(missing_ok=True)
+
+    def live_ms(self, record: dict[str, Any]) -> int:
+        if not self.has_file(record["id"], "live"):
+            return 0
+        with self.sealed(record, "live") as f:
+            return f.size // BYTES_PER_MS
+
+    def drop_audio(self, record_id: str) -> None:
+        for name in ("live", "upload", "play", "play.new"):
+            self.drop_file(record_id, name)
+        self.touch(record_id, audio="deleted")
+
+    def destroy(self, record_id: str) -> None:
+        """Delete for good. The record's key goes with its row, and without it the files say nothing."""
+        self.db.run("DELETE FROM records WHERE id = ?", record_id)
+        shutil.rmtree(self._path(record_id, "live").parent, ignore_errors=True)

@@ -1,0 +1,129 @@
+"""Passwords, sign-in sessions and the brake on password guessing."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import secrets
+import threading
+import time
+from typing import Any
+
+from .db import Database, new_id, now
+
+COOKIE = "synopsis_session"
+MIN_PASSWORD = 10
+_N, _R, _P = 2**15, 8, 1
+
+
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode(), salt=salt, n=_N, r=_R, p=_P, maxmem=2**26)
+    return "$".join(["scrypt", base64.b64encode(salt).decode(), base64.b64encode(digest).decode()])
+
+
+def check_password(password: str, stored: str) -> bool:
+    _, salt, digest = stored.split("$")
+    found = hashlib.scrypt(password.encode(), salt=base64.b64decode(salt), n=_N, r=_R, p=_P, maxmem=2**26)
+    return hmac.compare_digest(found, base64.b64decode(digest))
+
+
+# Checked when the login does not exist, so that both cases take the same time.
+_DECOY = hash_password(secrets.token_hex(16))
+
+
+def password_problem(password: str, login: str) -> str | None:
+    if len(password) < MIN_PASSWORD:
+        return f"비밀번호는 {MIN_PASSWORD}자 이상이어야 합니다."
+    if login.lower() in password.lower() or len(set(password)) < 5:
+        return "아이디가 들어 있거나 너무 단순한 비밀번호입니다. 다른 비밀번호를 쓰세요."
+    return None
+
+
+class Brake:
+    """After 5 wrong passwords for a login or an address, wait longer and longer."""
+
+    FREE = 5
+    MAX_WAIT = 15 * 60
+
+    def __init__(self) -> None:
+        self._fails: dict[str, tuple[int, float]] = {}
+        self._lock = threading.Lock()
+
+    def wait(self, *keys: str) -> int:
+        with self._lock:
+            left = 0.0
+            for key in keys:
+                count, last = self._fails.get(key, (0, 0.0))
+                if count >= self.FREE:
+                    left = max(left, last + min(self.MAX_WAIT, 30 * 2 ** (count - self.FREE)) - time.monotonic())
+            return max(0, int(left + 0.999))
+
+    def failed(self, *keys: str) -> None:
+        with self._lock:
+            if len(self._fails) > 10_000:
+                self._fails.clear()
+            for key in keys:
+                self._fails[key] = (self._fails.get(key, (0, 0))[0] + 1, time.monotonic())
+
+    def passed(self, *keys: str) -> None:
+        with self._lock:
+            for key in keys:
+                self._fails.pop(key, None)
+
+
+def create_user(db: Database, login: str, name: str, password: str, role: str, must_change: bool) -> str:
+    user_id = new_id()
+    db.run(
+        "INSERT INTO users (id, login, name, role, password, must_change, created_at) VALUES (?,?,?,?,?,?,?)",
+        user_id,
+        login,
+        name,
+        role,
+        hash_password(password),
+        int(must_change),
+        now(),
+    )
+    return user_id
+
+
+def sign_in(db: Database, login: str, password: str) -> dict[str, Any] | None:
+    user = db.one("SELECT * FROM users WHERE login = ? AND active = 1", login)
+    if not check_password(password, user["password"] if user else _DECOY) or not user:
+        return None
+    return user
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def start_session(db: Database, user_id: str) -> str:
+    token = secrets.token_urlsafe(32)
+    db.run("INSERT INTO sessions VALUES (?,?,?,?)", _token_hash(token), user_id, now(), now())
+    return token
+
+
+def session_user(db: Database, token: str | None, hours: float) -> dict[str, Any] | None:
+    """The signed-in user. A session ends after `hours` without use."""
+    if not token:
+        return None
+    row = db.one(
+        "SELECT u.id, u.login, u.name, u.role, u.must_change, s.seen_at FROM sessions s"
+        " JOIN users u ON u.id = s.user_id WHERE s.token = ? AND u.active = 1",
+        _token_hash(token),
+    )
+    if not row or now() - row["seen_at"] > hours * 3600:
+        return None
+    if now() - row.pop("seen_at") > 60:
+        db.run("UPDATE sessions SET seen_at = ? WHERE token = ?", now(), _token_hash(token))
+    return row
+
+
+def end_session(db: Database, token: str) -> None:
+    db.run("DELETE FROM sessions WHERE token = ?", _token_hash(token))
+
+
+def end_sessions(db: Database, user_id: str, keep: str | None = None) -> None:
+    db.run("DELETE FROM sessions WHERE user_id = ? AND token != ?", user_id, _token_hash(keep) if keep else "")
