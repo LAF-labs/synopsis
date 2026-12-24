@@ -286,7 +286,8 @@ def _settle(writer: Writer, system: str, rows: Numbered, in_order: bool) -> list
             a = instead[a]
         while b in instead:
             b = instead[b]
-        if a < b and CHANGED not in items[a].flags:
+        same = items[a].extra == items[b].extra and any(items[a].extra.values()) and _agree(items[a], items[b])
+        if a < b and not same and CHANGED not in items[a].flags:
             items[a].flags.append(CHANGED)  # the model may be wrong, so a person decides
     return [i for n, i in enumerate(items) if n not in instead]
 

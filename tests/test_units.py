@@ -14,7 +14,7 @@ from synopsis.relay import open_way
 from synopsis.speech.asr import clean
 from synopsis.speech.diarize import FRAME_MS, Pyannote, join_alike, segments, speech_map
 from synopsis.writer.llm import Writer, WriterError
-from synopsis.writer.notes import CHANGED, Item, Line, _relevant, _without_repeats, split, tidy, write_note
+from synopsis.writer.notes import CHANGED, Item, Line, _relevant, _settle, _without_repeats, split, tidy, write_note
 
 
 @pytest.fixture(autouse=True)
@@ -293,6 +293,18 @@ def test_who_and_when_are_facts_too():
     assert len(_without_repeats([(0, friday), (1, monday)])) == 2
     [(_, item)] = _without_repeats([(0, friday), (1, unsaid)])
     assert item.extra == {"due": "금요일까지", "who": "김 대리"} and item.cites == [40, 44]
+
+
+def test_nothing_changed_when_who_when_and_how_much_are_the_same():
+    def marks(due):
+        rows = [
+            (0, Item("tasks", "보일러 밸브를 갈기", [2], {"due": "1월 6일"})),
+            (1, Item("tasks", "보일러 벨브 갈기", [20], {"due": due})),
+        ]
+        return [CHANGED in i.flags for i in _settle(PartByPart([], lambda a, b: "바뀜"), "", rows, True)]
+
+    assert marks("1월 6일") == [False, False]
+    assert marks("1월 9일") == [True, False]
 
 
 def test_the_same_words_in_every_part_are_written_once():

@@ -9,6 +9,8 @@
 | CPU 4코어, 정리 모델 4B (Q4) | 전체 6~13분. 대부분 정리에 걸린 시간 |
 | GPU | 아직 재지 못했습니다 |
 
+한 시간짜리 시험 회의는 같은 CPU 장비에서 받아쓰기에 40분, 정리에 46분, 대목 소제목에 74분이 걸렸습니다. 긴 대화를 자주 다루면 GPU가 필요합니다.
+
 3시간짜리 녹음을 처리할 때 서버가 쓴 메모리는 약 2.2GB였습니다(모델을 뺀 값).
 
 위의 구성은 시험용입니다. 실제로 쓰려면 GPU와 더 큰 모델이 필요하다고 봅니다. 4B 모델은 뜻을 바꿔 적는 일이 있었습니다.
@@ -54,7 +56,7 @@ docker compose up -d
 .venv/bin/synopsis serve --host 0.0.0.0 --port 443 --cert synopsis.crt --key synopsis.key
 ```
 
-PyPI의 sherpa-onnx 2.0.4에는 Nemotron 화자 구분이 들어 있지 않습니다. 그때는 저절로 pyannote를 씁니다. 시험 대화에서 더 빠르고 정확했던 Nemotron을 쓰려면 [Dockerfile](../deploy/Dockerfile)에 적힌 커밋으로 빌드하세요.
+PyPI의 sherpa-onnx 2.0.4에는 Nemotron 화자 구분이 들어 있지 않습니다. 그때는 저절로 pyannote를 씁니다. 시험 대화에서 더 빠르고 정확했던 Nemotron을 쓰려면 [Dockerfile](../deploy/Dockerfile)에 적힌 커밋으로 빌드하세요. 한 시간짜리 4명 회의를 CPU 4코어에서 나눌 때 Nemotron은 43초에 4명으로, pyannote는 21분에 16명으로 나눴습니다. pyannote로 긴 대화를 다룰 때는 사람 수를 직접 골라 주세요.
 
 ## 회사 계정으로 로그인
 
