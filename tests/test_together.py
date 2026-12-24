@@ -4,6 +4,9 @@ import struct
 import time
 
 from conftest import settle, start, tone, wav
+from synopsis.work import transcript_lines
+from synopsis.writer.notes import Line, split
+from synopsis.writer.passages import find_passages
 
 
 def done(client, rid: str) -> dict:
@@ -29,6 +32,102 @@ def test_headings_cover_the_talk_in_order(boss, record):
     assert (first["title"], second["title"]) == ("출시일", "문서 맡기")
     assert first["start_ms"] == 0 and second["start_ms"] == record["utterances"][3]["start_ms"]
     assert first["points"][0]["cites"] == [record["utterances"][2]["id"]]
+
+
+def between(svc, monkeypatch, kind: str, then) -> list[str]:
+    """Calls `then` during the first question of this kind. The list tells what was asked, in order."""
+    asked, ask = [], svc.writer.ask
+
+    def watch(system, prompt, schema):
+        fields = schema["properties"]
+        what = "headings" if "passages" in fields else "translation" if all(k.isdigit() for k in fields) else "note"
+        asked.append(what)
+        if asked.count(kind) == 1 and what == kind:
+            then()
+        return ask(system, prompt, schema)
+
+    monkeypatch.setattr(svc.writer, "ask", watch)
+    return asked
+
+
+def test_headings_give_way_to_a_note_and_go_on_after_it(boss, svc, record, monkeypatch):
+    rid = done(boss, record["id"])["id"]
+    monkeypatch.setattr(svc.writer, "budget", 60)  # several parts
+    parts = len(split(transcript_lines(svc.store, rid)[0], 60, overlap=0))
+    asked = between(svc, monkeypatch, "headings", lambda: svc.workers.add(rid, "note"))
+    svc.workers.add(rid, "passages")
+    after = done(boss, rid)
+    assert parts > 2 and asked[:2] == ["headings", "note"]
+    assert asked[-(parts - 1) :] == ["headings"] * (parts - 1) and asked.count("headings") == parts
+    begins = [p["start_ms"] for p in after["passages"]]
+    assert len(begins) >= parts and begins == sorted(set(begins)) and begins[0] == 0
+
+
+def test_headings_that_are_done_are_saved_before_anything_else(boss, svc, record, monkeypatch):
+    """Also when the server stops halfway: the rest is all that is left to do."""
+    rid = done(boss, record["id"])["id"]
+    svc.db.run("DELETE FROM passages WHERE record_id = ?", rid)
+    monkeypatch.setattr(svc.writer, "budget", 60)
+    seen = []
+    note = svc.workers.note
+    monkeypatch.setattr(svc.workers, "note", lambda *a: (seen.append(svc.store.passages(rid)), note(*a))[1])
+    between(svc, monkeypatch, "headings", lambda: svc.workers.add(rid, "note"))
+    svc.workers.add(rid, "passages")
+    after = done(boss, rid)["passages"]
+    assert seen[0] and seen[0] == after[: len(seen[0])] and len(after) > len(seen[0])
+
+
+def test_headings_go_on_when_the_writer_is_back(boss, svc, record, monkeypatch):
+    rid = done(boss, record["id"])["id"]
+    svc.db.run("DELETE FROM passages WHERE record_id = ?", rid)
+    monkeypatch.setattr(svc.writer, "budget", 60)
+    note = svc.workers.note
+
+    def then_away(record, job):
+        note(record, job)
+        svc.writer.down = True
+
+    monkeypatch.setattr(svc.workers, "note", then_away)
+    asked = between(svc, monkeypatch, "headings", lambda: svc.workers.add(rid, "note"))
+    svc.workers.add(rid, "passages")
+    for _ in range(200):
+        if svc.db.value("SELECT 1 FROM jobs WHERE tries < 0"):
+            break
+        time.sleep(0.02)
+    assert svc.store.passages(rid) and asked.count("headings") == 2
+    assert svc.store.pending(rid) == []  # a page that waited for it would keep its user signed in
+    svc.writer.down = False
+    svc.workers.sweep()
+    done(boss, rid)
+    # One part before, one in vain, and every part but the first now
+    assert asked.count("headings") == 1 + len(split(transcript_lines(svc.store, rid)[0], 60, overlap=0))
+
+
+def test_headings_of_lines_that_were_hidden_meanwhile_go(boss, svc, record, monkeypatch):
+    rid = done(boss, record["id"])["id"]
+    monkeypatch.setattr(svc.writer, "budget", 60)
+
+    def hide():
+        for u in record["utterances"][2:]:
+            assert boss.patch(f"/api/records/{rid}/utterances/{u['id']}", json={"hidden": True}).status_code == 200
+        svc.workers.add(rid, "note")  # from here on nothing can be hidden
+
+    between(svc, monkeypatch, "headings", hide)
+    svc.workers.add(rid, "passages")
+    left = done(boss, rid)["passages"]
+    assert left and all(p["start_ms"] < record["utterances"][2]["start_ms"] for p in left)
+
+
+def test_a_translation_gives_way_too(boss, svc, monkeypatch):
+    record = upload(boss, other_language="en")
+    rid = record["id"]
+    svc.db.run("UPDATE utterances SET translated = '' WHERE record_id = ?", rid)
+    monkeypatch.setattr("synopsis.work.FEW", 2)
+    sheet = {"template_id": "meeting"}
+    asked = between(svc, monkeypatch, "translation", lambda: boss.post(f"/api/records/{rid}/sheets", json=sheet))
+    svc.workers.add(rid, "translation")
+    assert all(u["translated"] for u in done(boss, rid)["utterances"])
+    assert asked[:2] == ["translation", "note"] and asked[-1] == "translation"
 
 
 def test_a_talk_in_two_languages(boss, svc):
@@ -229,3 +328,18 @@ def test_writing_along_and_asking_while_recording(boss, monkeypatch):
     # The answer from during the talk points to the words as they were finally written down.
     assert after["questions"][0]["answer"][0]["cites"] and set(after["questions"][0]["answer"][0]["cites"]) <= known
     assert {c for p in after["passages"] for x in p["points"] for c in x["cites"]} <= known
+
+
+def test_what_was_said_before_a_heading_goes_on_still_counts():
+    class Doses:
+        budget = 5000
+
+        def ask(self, system, prompt, schema):
+            assert "[2]" in prompt and "[1]" not in prompt
+            return {
+                "passages": [{"first": 2, "title": "약", "points": [{"text": "약 50mg을 먹기로 함", "cites": [2]}]}]
+            }
+
+    lines = [Line(1, "화자 1", "약은 50mg이죠?"), Line(2, "화자 2", "네, 그렇게 드세요.")]
+    [(found, last)] = find_passages(Doses(), lines, 2)
+    assert last == 2 and not found[0].points[0].flags

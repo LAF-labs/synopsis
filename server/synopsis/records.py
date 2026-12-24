@@ -270,7 +270,7 @@ class Store:
 
     def pending(self, record_id: str) -> list[str]:
         """What is still being written: `note`, `passages`, `translation` or `sheet 3`."""
-        rows = self.db.all("SELECT kind, sheet FROM jobs WHERE record_id = ? ORDER BY id", record_id)
+        rows = self.db.all("SELECT kind, sheet FROM jobs WHERE record_id = ? AND tries >= 0 ORDER BY id", record_id)
         return [f"sheet {r['sheet']}" if r["kind"] == "sheet" else r["kind"] for r in rows]
 
     def items(self, record_id: str) -> list[dict[str, Any]]:
