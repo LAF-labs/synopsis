@@ -100,6 +100,11 @@ MIGRATIONS = [
     """,
     # What another model heard, when its numbers differ. '': they agree, or a person has decided. NULL: not compared.
     "ALTER TABLE utterances ADD COLUMN other TEXT",
+    # The lasting id of a company account in its directory. '' for accounts of Synopsis itself.
+    """
+    ALTER TABLE users ADD COLUMN directory TEXT NOT NULL DEFAULT '';
+    CREATE UNIQUE INDEX users_directory ON users (directory) WHERE directory != '';
+    """,
 ]
 
 

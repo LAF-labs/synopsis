@@ -89,7 +89,8 @@ def create_user(db: Database, login: str, name: str, password: str, role: str, m
 
 
 def sign_in(db: Database, login: str, password: str) -> dict[str, Any] | None:
-    user = db.one("SELECT * FROM users WHERE login = ? AND active = 1", login)
+    """With a password that is kept here. Company accounts have theirs in the directory."""
+    user = db.one("SELECT * FROM users WHERE login = ? AND active = 1 AND directory = ''", login)
     if not check_password(password, user["password"] if user else _DECOY) or not user:
         return None
     return user
@@ -110,7 +111,7 @@ def session_user(db: Database, token: str | None, hours: float) -> dict[str, Any
     if not token:
         return None
     row = db.one(
-        "SELECT u.id, u.login, u.name, u.role, u.must_change, s.seen_at FROM sessions s"
+        "SELECT u.id, u.login, u.name, u.role, u.must_change, u.directory != '' AS company, s.seen_at FROM sessions s"
         " JOIN users u ON u.id = s.user_id WHERE s.token = ? AND u.active = 1",
         _token_hash(token),
     )

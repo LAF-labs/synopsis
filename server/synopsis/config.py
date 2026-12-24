@@ -44,6 +44,16 @@ class Config:
     llm_context: int = field(default_factory=lambda: int(_env("LLM_CONTEXT", "16384")))
     llm_timeout: float = field(default_factory=lambda: float(_env("LLM_TIMEOUT", "900")))
 
+    # Company accounts: Active Directory or another LDAP server in the building. Always encrypted.
+    ldap_url: str = field(default_factory=lambda: _env("LDAP_URL", ""))
+    ldap_base: str = field(default_factory=lambda: _env("LDAP_BASE", ""))
+    ldap_user: str = field(default_factory=lambda: _env("LDAP_USER", ""))  # may look people up, nothing more
+    ldap_password: str = field(default_factory=lambda: _env("LDAP_PASSWORD", ""), repr=False)
+    ldap_filter: str = field(
+        default_factory=lambda: _env("LDAP_FILTER", "") or "(&(objectClass=user)(sAMAccountName={login}))"
+    )
+    ldap_ca: str = field(default_factory=lambda: _env("LDAP_CA", ""))  # the certificate authority of that server
+
     # Model servers must be on a private address unless this is turned on.
     allow_public_models: bool = field(default_factory=lambda: _flag("ALLOW_PUBLIC_MODELS", False))
     # Browsers only allow the microphone over HTTPS or on localhost, so secure cookies are the default.

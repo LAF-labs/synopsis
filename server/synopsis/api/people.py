@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, StringConstraints
 
-from .. import __version__, audit, auth
+from .. import __version__, audit, auth, directory
 from ..db import now
 from .deps import Admin, Log, Me, SignedIn, Svc
 
@@ -79,6 +80,7 @@ def start(request: Request, svc: Svc) -> dict:
     user = auth.session_user(svc.db, request.cookies.get(auth.COOKIE), svc.cfg.session_hours)
     settings = svc.store.settings()
     out = {"setup": _is_new(svc), "user": user, "place": settings["place"], "version": __version__}
+    out["company"] = svc.directory is not None
     if user:
         out["settings"] = settings
     return out
@@ -98,12 +100,35 @@ def setup(body: Setup, response: Response, svc: Svc, log: Log) -> dict:
     return {"ok": True}
 
 
+def _company_user(svc: Svc, log: Log, login: str, password: str) -> dict | None:
+    try:
+        person = svc.directory.sign_in(login, password)
+        user, new = directory.admit(svc.db, person, login) if person else (None, False)
+    except directory.Taken as e:
+        raise HTTPException(409, str(e)) from e
+    except (RuntimeError, OSError) as e:
+        logging.getLogger("synopsis").error("Company sign-in failed: %s", e)
+        raise HTTPException(
+            503, "회사 계정 서버에 연결할 수 없습니다. 잠시 뒤에 다시 해 보고, 계속되면 관리자에게 알려 주세요."
+        ) from e
+    if new:
+        log(user, "user_new", detail=f"회사 계정으로 처음 로그인 ({user['login']})")
+    return user
+
+
 @router.post("/login")
 def login(body: SignIn, request: Request, response: Response, svc: Svc, log: Log) -> dict:
     keys = (f"login:{body.login.lower()[:40]}", f"ip:{request.client.host if request.client else ''}")
     if wait := svc.brake.wait(*keys):
         raise HTTPException(429, f"비밀번호를 여러 번 틀렸습니다. {wait}초 뒤에 다시 해 주세요.")
     user = auth.sign_in(svc.db, body.login, body.password)
+    # An account of Synopsis itself is never handed to a company account with the same login.
+    if (
+        not user
+        and svc.directory
+        and not svc.db.value("SELECT 1 FROM users WHERE login = ? AND directory = ''", body.login)
+    ):
+        user = _company_user(svc, log, body.login.strip(), body.password)
     if not user:
         svc.brake.failed(*keys)
         log(None, "login_failed", detail=body.login[:40])
@@ -124,6 +149,8 @@ def logout(request: Request, response: Response, user: SignedIn, svc: Svc, log: 
 
 @router.post("/password")
 def password(body: NewPassword, request: Request, user: SignedIn, svc: Svc, log: Log) -> dict:
+    if user["company"]:
+        raise HTTPException(409, "회사 계정의 비밀번호는 여기서 바꿀 수 없습니다.")
     if not auth.sign_in(svc.db, user["login"], body.current):
         raise HTTPException(422, "지금 비밀번호가 맞지 않습니다.")
     if body.new == body.current:
@@ -147,7 +174,7 @@ def people(user: Me, svc: Svc) -> list[dict]:
 @router.get("/admin/users")
 def users(_: Admin, svc: Svc) -> list[dict]:
     return svc.db.all(
-        "SELECT u.id, u.login, u.name, u.role, u.active, u.must_change, u.created_at,"
+        "SELECT u.id, u.login, u.name, u.role, u.active, u.must_change, u.directory != '' AS company, u.created_at,"
         " (SELECT count(*) FROM records r WHERE r.owner_id = u.id AND r.deleted_at IS NULL) AS records,"
         " (SELECT max(at) FROM audit a WHERE a.user_id = u.id AND a.action = 'login') AS last_login"
         " FROM users u ORDER BY u.active DESC, u.name"
@@ -174,6 +201,8 @@ def change_user(user_id: str, body: UserChange, me: Admin, svc: Svc, log: Log) -
     if user_id == me["id"] and demoted:
         raise HTTPException(422, "자기 자신의 관리자 권한은 뺄 수 없습니다. 다른 관리자에게 부탁하세요.")
     if "password" in changes:
+        if user["directory"]:
+            raise HTTPException(409, "회사 계정의 비밀번호는 회사 계정 서버에서 바꿉니다.")
         changes["password"] = auth.hash_password(_checked(changes["password"], user["login"]))
         changes["must_change"] = int(user_id != me["id"])
     if changes:
@@ -238,6 +267,7 @@ def system(_: Admin, svc: Svc) -> dict:
         "second": None if svc.cfg.second == "off" else probe(lambda: svc.desk.second),
         "speakers": probe(lambda: make_diarizer(svc.cfg)),
         "writer": {"name": f"{svc.cfg.llm_model} ({svc.cfg.llm_url})", "error": svc.writer.ready()},
+        "directory": svc.directory and {"name": svc.directory.name, "error": svc.directory.check()},
         "queue": svc.db.value("SELECT count(*) FROM jobs"),
         "disk": {"free": disk.free, "total": disk.total, "audio": used},
         "records": svc.db.value("SELECT count(*) FROM records"),

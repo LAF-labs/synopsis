@@ -59,7 +59,7 @@ const Problem = ({ text }: { text: string }) => (
   </p>
 );
 
-export function SignInPage({ place, onDone }: { place: string; onDone: () => void }) {
+export function SignInPage({ place, company, onDone }: { place: string; company: boolean; onDone: () => void }) {
   const [login, setLogin] = useState("");
   const [password, setPassword] = useState("");
   const { error, busy, submit } = useSend(() => api.post("/login", { login: login.trim(), password }), onDone);
@@ -67,13 +67,14 @@ export function SignInPage({ place, onDone }: { place: string; onDone: () => voi
     <Door>
       <form onSubmit={submit}>
         <h1>{place ? `${place} Synopsis` : "Synopsis"}</h1>
+        {company && <p>회사 PC에 로그인할 때 쓰는 아이디와 비밀번호로 들어올 수 있습니다.</p>}
         <Input label="아이디" name="login" autoComplete="username" autoCapitalize="none" autoFocus required value={login} onChange={(e) => setLogin(e.target.value)} />
         <Input label="비밀번호" name="password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         <Problem text={error} />
         <button className="btn" disabled={busy}>
           로그인
         </button>
-        <p className="quiet small">비밀번호를 잊었으면 관리자에게 초기화를 부탁하세요.</p>
+        <p className="quiet small">{company ? "비밀번호를 잊었으면 회사 전산 담당자에게 물어보세요." : "비밀번호를 잊었으면 관리자에게 초기화를 부탁하세요."}</p>
       </form>
     </Door>
   );

@@ -32,11 +32,18 @@ services:
       SYNOPSIS_ASR_URL: ${SYNOPSIS_ASR_URL:-}
       SYNOPSIS_ASR_MODEL: ${SYNOPSIS_ASR_MODEL:-whisper-large-v3}
       SYNOPSIS_SECOND: ${SYNOPSIS_SECOND:-auto}
+      SYNOPSIS_LDAP_URL: ${LDAP_SERVER:+ldaps://${LDAP_NAME:-directory}:636}
+      SYNOPSIS_LDAP_BASE: ${LDAP_BASE:-}
+      SYNOPSIS_LDAP_USER: ${LDAP_USER:-}
+      SYNOPSIS_LDAP_PASSWORD: ${LDAP_PASSWORD:-}
+      SYNOPSIS_LDAP_FILTER: ${LDAP_FILTER:-}
+      SYNOPSIS_LDAP_CA: ${LDAP_SERVER:+/certs/ldap.crt}
       SYNOPSIS_TIMEZONE: ${SYNOPSIS_TIMEZONE:-Asia/Seoul}
     volumes:
       - data:/data
       - key:/key
       - models:/models:ro
+      - ./certs:/certs:ro
     networks: [inside]
 
   writer: # 정리를 쓰는 언어 모델
@@ -49,7 +56,7 @@ services:
     # NVIDIA GPU를 쓸 때 아래 줄의 주석을 풀고 WRITER_IMAGE를 ghcr.io/ggml-org/llama.cpp:server-cuda로 바꾸세요.
     # deploy: { resources: { reservations: { devices: [{ driver: nvidia, count: all, capabilities: [gpu] }] } } }
 
-  relay: # 다른 장비의 모델 서버를 쓸 때, 적어 둔 사내 주소로만 이어 주는 길
+  relay: # 다른 장비의 모델 서버나 회사 계정 서버를 쓸 때, 적어 둔 사내 주소로만 이어 주는 길
     image: synopsis
     pull_policy: never # 위에서 빌드한 것
     profiles: [relay]
@@ -57,8 +64,10 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    command: ["synopsis", "relay", "8080=${MODEL_SERVER:-}", "8081=${SPEECH_SERVER:-}"]
-    networks: [front, inside]
+    command: ["synopsis", "relay", "8080=${MODEL_SERVER:-}", "8081=${SPEECH_SERVER:-}", "636=${LDAP_SERVER:-}"]
+    networks:
+      front:
+      inside: { aliases: ["${LDAP_NAME:-directory}"] } # 인증서에 적힌 이름으로 닿아야 합니다
 
   models:
     image: synopsis

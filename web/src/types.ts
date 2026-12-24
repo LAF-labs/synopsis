@@ -27,6 +27,7 @@ export interface User {
   name: string;
   role: "admin" | "member";
   must_change: number;
+  company: number; // the password is kept in the company directory
 }
 
 export interface Settings {
@@ -39,6 +40,7 @@ export interface Settings {
 
 export interface Start {
   setup: boolean;
+  company: boolean; // company accounts can sign in
   user: User | null;
   place: string;
   version: string;

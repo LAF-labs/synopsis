@@ -56,6 +56,15 @@ docker compose up -d
 
 PyPI의 sherpa-onnx 2.0.4에는 Nemotron 화자 구분이 들어 있지 않습니다. 그때는 저절로 pyannote를 씁니다. 시험 대화에서 더 빠르고 정확했던 Nemotron을 쓰려면 [Dockerfile](../deploy/Dockerfile)에 적힌 커밋으로 빌드하세요.
 
+## 회사 계정으로 로그인
+
+Active Directory나 다른 LDAP 서버의 아이디와 비밀번호로 들어올 수 있습니다. 처음 로그인할 때 계정이 ‘사용자’ 권한으로 생기고, 관리자 권한은 관리 화면에서 줍니다. 처음 만든 관리자 계정은 그대로 쓰므로 지우지 마세요. 회사에 같은 아이디가 있으면 Synopsis의 계정이 먼저입니다.
+
+- Docker: `.env.example`의 `LDAP_` 항목을 채우고, 인증서를 `deploy/certs/ldap.crt`에 넣습니다.
+- Docker 없이: `pip install '.[ldap]'` 뒤에 아래의 `SYNOPSIS_LDAP_` 항목을 정합니다.
+
+이어졌는지는 관리 화면의 ‘상태’에서 확인합니다.
+
 ## 설정
 
 모두 환경 변수입니다.
@@ -73,6 +82,10 @@ PyPI의 sherpa-onnx 2.0.4에는 Nemotron 화자 구분이 들어 있지 않습�
 | `SYNOPSIS_ASR` | `whisper` | `whisper`, `qwen3`, `openai`(GPU 전사 서버) |
 | `SYNOPSIS_ASR_URL`, `SYNOPSIS_ASR_MODEL` | 없음, `whisper-large-v3` | `openai`일 때의 서버 |
 | `SYNOPSIS_SECOND` | `auto` | 숫자를 다시 들을 모델. `auto`는 받아쓰기에 쓰지 않은 쪽, 그 밖에 `whisper`, `qwen3`, `off` |
+| `SYNOPSIS_LDAP_URL` | 없음 | 회사 계정 서버. `ldaps://dc.corp.local`. `ldap://`이면 StartTLS로 암호화합니다 |
+| `SYNOPSIS_LDAP_BASE`, `SYNOPSIS_LDAP_USER`, `SYNOPSIS_LDAP_PASSWORD` | 없음 | 찾을 곳과 조회 계정 |
+| `SYNOPSIS_LDAP_FILTER` | `(&(objectClass=user)(sAMAccountName={login}))` | 들어올 수 있는 사람. Active Directory가 아니면 `(&(objectClass=inetOrgPerson)(uid={login}))`처럼 바꿉니다 |
+| `SYNOPSIS_LDAP_CA` | 서버의 기본 목록 | 계정 서버의 인증서를 발급한 기관의 인증서 파일 |
 | `SYNOPSIS_DIARIZER` | `auto` | `nemotron`, `pyannote` |
 | `SYNOPSIS_THREADS` | 코어 수 - 1 | 음성 처리에 쓰는 스레드 |
 | `SYNOPSIS_SESSION_HOURS` | `10` | 쓰지 않을 때 로그인이 끝나는 시간 |

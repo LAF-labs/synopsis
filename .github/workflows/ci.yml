@@ -13,7 +13,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with: { enable-cache: true, cache-dependency-glob: pyproject.toml }
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: uv venv --python 3.12 && uv pip install -e . --group dev
+      - run: uv venv --python 3.12 && uv pip install -e ".[ldap]" --group dev
       - run: .venv/bin/ruff check . && .venv/bin/ruff format --check .
       - run: .venv/bin/pytest
 

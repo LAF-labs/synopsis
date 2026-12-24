@@ -17,6 +17,7 @@ import numpy as np
 from . import audit
 from .audio import RATE, AudioError, decode, encode_mp3, to_float
 from .db import dumps, now
+from .directory import Directory, sign_out_gone
 from .records import FAILED, READY, SILENCE, WORKING, Store, correct
 from .speech.asr import SECOND, Desk
 from .speech.diarize import Turn, frame_energy, make_diarizer, segments, speech_map
@@ -100,8 +101,8 @@ class Workers:
 
     KINDS = {"speech": ("speech", "listen"), "writing": ("note", "sheet", "translation", "passages")}  # noqa: RUF012
 
-    def __init__(self, store: Store, desk: Desk, writer: Writer):
-        self.store, self.desk, self.writer = store, desk, writer
+    def __init__(self, store: Store, desk: Desk, writer: Writer, directory: Directory | None = None):
+        self.store, self.desk, self.writer, self.directory = store, desk, writer, directory
         self._wake = {name: threading.Event() for name in self.KINDS}
         self._stop = threading.Event()
 
@@ -504,6 +505,12 @@ class Workers:
         ):
             self.add(r["id"], "translation")
         db.run("DELETE FROM sessions WHERE seen_at < ?", now() - self.store.cfg.session_hours * 3600)
+        if self.directory:
+            try:
+                for user in sign_out_gone(db, self.directory):
+                    audit.log(db, user, "logout", detail="회사 계정이 없어지거나 막힘")
+            except (RuntimeError, OSError) as e:
+                log.error("Could not ask the directory who has left: %s", e)
 
     def _clean(self, record_id: str, action: str, why: str) -> None:
         try:
