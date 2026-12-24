@@ -5,6 +5,7 @@ import { clock, length, moment, speakerColor, speakerName } from "../format";
 import { Dialog } from "../parts/Dialog";
 import { Icon } from "../parts/Icon";
 import { Menu } from "../parts/Menu";
+import { letter } from "../parts/letter";
 import { useShelf } from "../parts/Shell";
 import { fail, say } from "../parts/toast";
 import type { Reading } from "../parts/Passage";
@@ -140,6 +141,11 @@ function Working({ record, load }: { record: RecordData; load: () => void }) {
       () => (load(), true),
       (e) => (fail(e), false),
     );
+  const back = (
+    <Link href="/" className="btn plain">
+      기록 목록으로
+    </Link>
+  );
   if (record.status === "failed")
     return (
       <main className="working">
@@ -157,6 +163,7 @@ function Working({ record, load }: { record: RecordData; load: () => void }) {
             </button>
           </div>
         )}
+        {back}
         {again && <AgainDialog record={record} act={act} onClose={() => setAgain(false)} />}
       </main>
     );
@@ -165,6 +172,7 @@ function Working({ record, load }: { record: RecordData; load: () => void }) {
       <main className="working">
         <h1>{record.title}</h1>
         <p>{record.owner_name}님이 녹음하고 있습니다. 끝나면 여기에 나옵니다.</p>
+        {back}
       </main>
     );
   const steps = STEPS.filter(([key]) => key !== "translate" || record.other_language);
@@ -188,9 +196,7 @@ function Working({ record, load }: { record: RecordData; load: () => void }) {
           </li>
         ))}
       </ol>
-      <Link href="/" className="btn plain">
-        기록 목록으로
-      </Link>
+      {back}
     </main>
   );
 }
@@ -272,14 +278,14 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
     requestAnimationFrame(() => document.getElementById(element)?.scrollIntoView({ block: "center", behavior: "smooth" }));
   /** From a written line to the words behind it. The sound waits there, but does not start by itself. */
   const pick = (cites: number[], item?: number) => {
-    const same = item !== undefined ? litItems.has(item) : false;
-    if (same || !cites.length) {
+    if ((item !== undefined && litItems.has(item)) || !cites.length) {
       if (!cites.length && words) say("근거가 되는 말이 없는 줄입니다");
       setLit(new Set());
       setLitItems(new Set());
       setSlip(false);
-      return;
-    }
+    } else choose(cites, item);
+  };
+  const choose = (cites: number[], item?: number) => {
     setReading("all");
     setLit(new Set(cites));
     setLitItems(new Set(item === undefined ? [] : [item]));
@@ -320,23 +326,25 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
   keys.current = (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]")) return;
     if ((e.target as HTMLElement).closest("input:not([type=checkbox]), textarea, select")) return;
-    const key = e.key.toLowerCase();
+    const key = letter(e);
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       if (!words || (e.target as HTMLElement).closest("[role=tablist]")) return;
       const by = e.key === "ArrowLeft" ? -5000 : 5000;
       seek(Math.min(record.duration_ms, Math.max(0, position.current + by)));
     } else if (key === "j" || key === "k") {
-      const at = inOrder.findIndex((i) => litItems.has(i.id));
+      const has = (i: { id: number }) => litItems.has(i.id);
+      const at = key === "j" ? inOrder.findLastIndex(has) : inOrder.findIndex(has);
       const next = inOrder[at < 0 ? 0 : at + (key === "j" ? 1 : -1)];
       if (!next) return;
       setTab("note");
-      if (next.cites.length && words) pick(next.cites, next.id);
+      if (next.cites.length && words) choose(next.cites, next.id);
       else {
         setLit(new Set());
         setLitItems(new Set([next.id]));
       }
       show(`i${next.id}`);
     } else if (key === "x") {
+      if (asking || (!wide && tab !== "note")) return; // only what is on the screen can be signed off
       const line = lines.find((i) => litItems.has(i.id));
       if (!line || locked) return;
       void act(api.patch(`${base}/items/${line.id}`, { checked: !line.checked_at }));
@@ -505,8 +513,13 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
             onAsk={() => setTab(asking ? "note" : "ask")}
             onNew={() => setOpen("paper")}
           />
-          {asking ? (
-            <AskBox
+          {/* Both stay, so that nothing half written is lost by looking at the other */}
+          <div hidden={asking}>
+            <NoteSheet {...{ record, locked, sheet, act }} lit={litItems} onPick={pick} onPlay={words && record.audio === "kept" ? (ms) => seek(ms, true) : undefined} />
+          </div>
+          {askable && (
+            <div hidden={!asking}>
+              <AskBox
               title="이 대화에 묻기"
               about="원문에 나온 말로만 답합니다. 답을 누르면 근거가 된 말을 보여 줍니다."
               ideas={ideas(record.form.id)}
@@ -515,8 +528,7 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
               onPick={pick}
               onDelete={locked ? undefined : (q) => act(api.delete(`${base}/questions/${q}`))}
             />
-          ) : (
-            <NoteSheet {...{ record, locked, sheet, act }} lit={litItems} onPick={pick} onPlay={words && record.audio === "kept" ? (ms) => seek(ms, true) : undefined} />
+            </div>
           )}
           {now?.step === "note_queued" && now.ahead > 0 && <p className="quiet small">앞에 {now.ahead}개가 있습니다.</p>}
         </section>

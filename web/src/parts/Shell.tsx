@@ -11,6 +11,7 @@ import { Icon } from "./Icon";
 import { Look } from "./Look";
 import { Menu } from "./Menu";
 import { Shortcuts } from "./Shortcuts";
+import { letter } from "./letter";
 import { fail, say } from "./toast";
 import { useWide } from "./useWide";
 
@@ -63,7 +64,7 @@ export function Shell({ at, within, children }: { at: string; within: string; ch
   useEffect(() => {
     if (alone) return;
     const key = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "k") {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && letter(e) === "k") {
         // Over another window it would hide what is being written there.
         if (document.querySelector("dialog[open], [aria-modal]")) return;
         e.preventDefault();

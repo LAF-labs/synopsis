@@ -6,6 +6,7 @@ import { Icon } from "../parts/Icon";
 import { PassageHead, type Reading, ReadingChoice, byPassage } from "../parts/Passage";
 import { useAlone } from "../parts/Shell";
 import { Wave, type WaveHandle } from "../parts/Wave";
+import { letter } from "../parts/letter";
 import { fail, say } from "../parts/toast";
 import { take } from "../recorder/handoff";
 import { Line } from "../recorder/line";
@@ -177,7 +178,7 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       const typing = (e.target as HTMLElement).closest("input, textarea, dialog");
-      if (e.key === "F2" || (!typing && e.key.toLowerCase() === "m" && !e.ctrlKey && !e.metaKey)) {
+      if (e.key === "F2" || (!typing && letter(e) === "m" && !e.ctrlKey && !e.metaKey)) {
         e.preventDefault();
         if (source.current) mark.current("flag", "");
       }

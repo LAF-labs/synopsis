@@ -91,7 +91,7 @@ function Pages({ path }: { path: string }) {
       ) : first === "admin" && user.role === "admin" ? (
         <AdminPage tab={second} />
       ) : first === "ask" ? (
-        <AskPage key={second} folderId={second} />
+        <AskPage folderId={second} />
       ) : (
         <HomePage trash={first === "trash"} folderId={first === "folder" ? second : ""} />
       )}

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../api";
 import { Dialog } from "../parts/Dialog";
 import { Icon } from "../parts/Icon";
+import { useShelf } from "../parts/Shell";
 import { fail, say } from "../parts/toast";
 import type { Form, Section, Shape } from "../types";
 
@@ -12,10 +13,8 @@ let made = 0;
 const blank = () => ({ key: `new${made++}`, title: "", guide: "", shape: "list" as Shape });
 
 export function FormsPage() {
-  const [forms, setForms] = useState<Form[]>([]);
+  const { forms, reload } = useShelf();
   const [draft, setDraft] = useState<Draft | null>(null);
-  const load = useCallback(() => api.get<Form[]>("/templates").then(setForms, fail), []);
-  useEffect(() => void load(), [load]);
   const open = (f: Form, copy: boolean) =>
     setDraft({
       id: copy ? undefined : f.id,
@@ -32,7 +31,7 @@ export function FormsPage() {
         draft={draft}
         onClose={(changed) => {
           setDraft(null);
-          if (changed) void load();
+          if (changed) reload();
         }}
       />
     );

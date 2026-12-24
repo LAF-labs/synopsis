@@ -126,6 +126,26 @@ const Line = memo(function Line({ base, u, same, speakers, locked, lit, cited, p
   const name = speakerName(speakers, u.speaker);
   const next = Math.max(-1, ...speakers.map((s) => s.idx)) + 1;
   const css = ["line", same && "same", lit && "lit", cited && "cited", playing && "playing", u.hidden && "hidden-words"].filter(Boolean).join(" ");
+  const speakerMenu = (label: ReactNode, css: string) => (
+    <Menu left className={css} label={label} name={`${name}, 화자 바꾸기`}>
+      <button type="button" onClick={() => setNaming(u.speaker ?? 0)}>
+        ‘{name}’ 이름 바꾸기
+      </button>
+      <hr />
+      {speakers
+        .filter((s) => s.idx !== u.speaker)
+        .map((s) => (
+          <button key={s.idx} type="button" onClick={() => change({ speaker: s.idx })}>
+            이 말은 {speakerName(speakers, s.idx)}
+          </button>
+        ))}
+      {next < 16 && (
+        <button type="button" onClick={() => change({ speaker: next })}>
+          이 말은 다른 사람
+        </button>
+      )}
+    </Menu>
+  );
   return (
     <div className={css} id={`u${u.id}`}>
       <span className="at">
@@ -141,24 +161,7 @@ const Line = memo(function Line({ base, u, same, speakers, locked, lit, cited, p
         {locked ? (
           <span>{name}</span>
         ) : (
-          <Menu left className="" label={name} name={`${name}, 화자 바꾸기`}>
-            <button type="button" onClick={() => setNaming(u.speaker ?? 0)}>
-              ‘{name}’ 이름 바꾸기
-            </button>
-            <hr />
-            {speakers
-              .filter((s) => s.idx !== u.speaker)
-              .map((s) => (
-                <button key={s.idx} type="button" onClick={() => change({ speaker: s.idx })}>
-                  이 말은 {speakerName(speakers, s.idx)}
-                </button>
-              ))}
-            {next < 16 && (
-              <button type="button" onClick={() => change({ speaker: next })}>
-                이 말은 다른 사람
-              </button>
-            )}
-          </Menu>
+          speakerMenu(name, "")
         )}
       </span>
       <div className="said words">
@@ -217,6 +220,7 @@ const Line = memo(function Line({ base, u, same, speakers, locked, lit, cited, p
                 )}
                 {!locked && (
                   <>
+                    {same && <span className="whose">{speakerMenu("화자", "btn bare small")}</span>}
                     <button type="button" className="btn bare small" onClick={() => setEditing(true)}>
                       <Icon name="pen" size={16} /> 고치기
                     </button>

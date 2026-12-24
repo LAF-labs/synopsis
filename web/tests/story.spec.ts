@@ -389,6 +389,22 @@ test("everything can be found and opened from the keys @phone", async ({ page })
   await expect(tick).toBeChecked({ checked: !was });
   await page.keyboard.press("j");
   await expect(page.locator(".item.lit")).not.toHaveAttribute("id", first ?? "");
+  await page.locator("body").dispatchEvent("keydown", { key: "ㅏ", code: "KeyK", bubbles: true }); // while the keyboard writes Korean
+  await expect(page.locator(".item.lit")).toHaveAttribute("id", first ?? "");
+
+  // What is half written stays while a question is asked, and a line that is not on the screen cannot be signed off
+  await page.locator(".item.lit").getByRole("button", { name: "고치기" }).click();
+  await page.locator(".item .edit textarea").first().fill("쓰다 만 줄");
+  await page.getByRole("button", { name: "이 대화에 묻기" }).click();
+  let sent = 0;
+  page.on("request", (r) => (sent += r.method() === "PATCH" ? 1 : 0));
+  await page.keyboard.press("x");
+  await page.getByLabel("질문", { exact: true }).fill("쓰다 만 질문");
+  await page.getByRole("button", { name: "이 대화에 묻기" }).click();
+  await expect(page.locator(".item .edit textarea").first()).toHaveValue("쓰다 만 줄");
+  await expect(page.getByLabel("질문", { exact: true })).toHaveValue("쓰다 만 질문");
+  expect(sent).toBe(0);
+  await page.locator(".item .edit").getByRole("button", { name: "취소" }).click();
   await page.keyboard.press("?");
   await expect(page.getByRole("dialog", { name: "자판으로 쓰기" })).toBeVisible();
   await page.keyboard.press("Escape");
@@ -399,6 +415,17 @@ test("everything can be found and opened from the keys @phone", async ({ page })
   await page.getByRole("option", { name: /기록에 묻기/ }).click();
   await expect(page.locator(".claim").first()).toContainText("1월 12일에 출시하기로 함");
   expect(new URL(page.url()).search).toBe("");
+  await page.getByLabel("질문", { exact: true }).fill("같은 질문을 폴더에서");
+  await page.getByLabel("어디에서").selectOption({ label: "1월 출시" });
+  await expect(page.getByLabel("질문", { exact: true })).toHaveValue("같은 질문을 폴더에서"); // and the answers before
+  await expect(page.locator(".claim").first()).toBeVisible();
+
+  await open(); // from the page of a folder to all records
+  await box.fill("출시일은 언제인가요");
+  const asked = page.waitForRequest((r) => r.url().endsWith("/records/ask"));
+  await page.getByRole("option", { name: /기록에 묻기/ }).click();
+  expect((await asked).postDataJSON().folder_id).toBe("");
+  await expect(page.locator(".found")).toHaveCount(2);
 });
 
 test("going back returns to the same place in the list", async ({ page }) => {

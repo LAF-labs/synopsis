@@ -202,7 +202,8 @@ export function HomePage({ trash, folderId }: { trash: boolean; folderId: string
           act={async (work) => {
             try {
               await work;
-              await file(filing.id);
+              const now = await api.get<RecordData>(`/records/${filing.id}`);
+              setFiling((still) => (still?.id === now.id ? now : still)); // unless the window was closed meanwhile
               reload();
               again();
               return true;

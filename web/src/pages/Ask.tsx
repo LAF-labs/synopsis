@@ -14,12 +14,13 @@ export function AskPage({ folderId }: { folderId: string }) {
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState("");
   const [found, setFound] = useState<Found[]>([]);
-  const ask = async (q: string) => {
-    if (q.length < 2 || busy) return;
+  const ask = async (q: string, where = folderId) => {
+    if (q.length < 2) return;
+    if (busy) return setQuestion(q); // one at a time, and this one waits in the box
     setBusy(q);
     setQuestion("");
     try {
-      const answer = await api.post<Found>("/records/ask", { question: q, folder_id: folderId });
+      const answer = await api.post<Found>("/records/ask", { question: q, folder_id: where });
       setFound((old) => [answer, ...old]);
     } catch (e) {
       fail(e);
@@ -35,7 +36,7 @@ export function AskPage({ folderId }: { folderId: string }) {
       const q = new URLSearchParams(location.search).get("q")?.trim();
       if (!q || !location.pathname.startsWith("/ask")) return;
       history.replaceState(history.state, "", location.pathname); // so that it is not asked again
-      void now.current(q);
+      void now.current(q, location.pathname.split("/")[2] ?? ""); // the page is still at the folder before
     };
     look();
     window.addEventListener(MOVED, look);

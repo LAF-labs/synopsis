@@ -282,6 +282,9 @@
   border-radius: var(--round);
   box-shadow: 0 0.4rem 1.6rem rgb(8 30 22 / 0.14);
 }
+.tools .whose {
+  display: none;
+}
 .line:hover .tools,
 .line:focus-within .tools {
   display: flex;
@@ -345,6 +348,9 @@
   }
   .talk .line.same > .who {
     display: none;
+  }
+  .tools .whose {
+    display: contents; /* the name is not there to press */
   }
   .reading {
     padding-left: var(--g4);
@@ -1036,14 +1042,8 @@
   }
   .papers {
     position: static;
-    flex-wrap: nowrap;
     margin-inline: calc(-1 * var(--g4));
     padding-inline: var(--g4);
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .papers > * {
-    flex: none;
   }
   .papers > .asks {
     display: none; /* it is a tab here */
