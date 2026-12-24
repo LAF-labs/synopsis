@@ -30,7 +30,7 @@ async function signIn(page: Page, login = "boss", password = PASSWORD) {
 async function uploadTalk(page: Page) {
   await page.getByRole("link", { name: /^진료/ }).click();
   await page.getByLabel("녹음 파일 올리기").check();
-  await page.locator("input[type=file]").setInputFiles(SOUND);
+  await page.getByLabel("파일 고르기").setInputFiles(SOUND);
   await page.getByText("참석한 사람 모두에게").click();
   await page.getByRole("button", { name: "올리고 받아쓰기" }).click();
   await expect(page.locator(".item").first()).toBeVisible({ timeout: 30_000 });
@@ -266,11 +266,35 @@ test("headings, an outline and a second paper from one talk @phone", async ({ pa
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test("a paper tells beforehand what the talk is about @phone", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("link", { name: /^회의/ }).click();
+  await page.getByText("제목, 폴더, 외국어").click();
+  const box = page.getByLabel("미리 알려 줄 것", { exact: true });
+  await box.fill("참석: 김하나");
+  const pick = page.getByLabel("파일에서 가져오기");
+  await pick.setInputFiles({ name: "안건.txt", mimeType: "text/plain", buffer: Buffer.from("1. 예산\n2. 일정") });
+  await expect(box).toHaveValue("참석: 김하나\n1. 예산\n2. 일정");
+  await pick.setInputFiles({ name: "사진.png", mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0, 0, 0]) });
+  await expect(page.getByText("텍스트 파일만 읽을 수 있습니다")).toBeVisible();
+  await pick.setInputFiles({ name: "긴 글.txt", mimeType: "text/plain", buffer: Buffer.from("가나다라 ".repeat(2000)) });
+  await expect(page.getByText("앞부분만 넣었습니다")).toBeVisible();
+  expect((await box.inputValue()).length).toBe(3000);
+  // The talk does not wait for a paper
+  await box.fill("");
+  await page.route("**/api/paper-text", () => {});
+  await pick.setInputFiles({ name: "느린 글.txt", mimeType: "text/plain", buffer: Buffer.from("글") });
+  await expect(page.getByText("읽고 있습니다")).toBeVisible();
+  await expect(page.getByRole("button", { name: "녹음 시작" })).toBeEnabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: `test-results/paper-${test.info().project.name}.png`, fullPage: true });
+});
+
 test("a talk in two languages", async ({ page }) => {
   await signIn(page);
   await page.getByRole("link", { name: /^면담/ }).click();
   await page.getByLabel("녹음 파일 올리기").check();
-  await page.locator("input[type=file]").setInputFiles(SOUND);
+  await page.getByLabel("파일 고르기").setInputFiles(SOUND);
   await page.getByText("참석한 사람 모두에게").click();
   await page.getByText("(선택)").click();
   await page.getByLabel("외국어로 말하는 사람").selectOption("en");

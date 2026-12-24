@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useHere } from "../App";
-import { api, upload } from "../api";
+import { ApiError, api, upload } from "../api";
 import { day, size } from "../format";
 import { Icon } from "../parts/Icon";
 import { Told, consent } from "../parts/Told";
-import { fail } from "../parts/toast";
+import { fail, say } from "../parts/toast";
 import { hand } from "../recorder/handoff";
 import { type Source, listen, microphones } from "../recorder/microphone";
 import { go } from "../router";
@@ -13,6 +13,13 @@ import { useForms } from "./Home";
 
 const SOUND = ".mp3,.m4a,.wav,.flac,.ogg,.opus,.webm,.mp4,.mov,.aac,.wma,.amr,.3gp,audio/*,video/*";
 
+const PAPERS = ".pdf,.docx,.hwpx,.txt,.md";
+const PAPER_SIZE = 20 * 1024 * 1024;
+const ROOM = 3000; // letters of context
+
+/** Adds a line as far as there is room, without leaving half of a letter such as an emoji at the end. */
+const add = (old: string, more: string) => `${old}${old && "\n"}${more}`.slice(0, ROOM).replace(/[\ud800-\udbff]$/, "");
+
 export function PreparePage({ templateId }: { templateId: string }) {
   const { settings } = useHere();
   const forms = useForms();
@@ -20,6 +27,7 @@ export function PreparePage({ templateId }: { templateId: string }) {
   const form = forms.find((f) => f.id === formId);
   const [title, setTitle] = useState("");
   const [context, setContext] = useState("");
+  const [reading, setReading] = useState(false); // a paper
   const [speakers, setSpeakers] = useState(0);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [folder, setFolder] = useState(() => new URLSearchParams(location.search).get("folder") ?? "");
@@ -50,6 +58,15 @@ export function PreparePage({ templateId }: { templateId: string }) {
     api.get<Entry[]>(`/records${folder ? `?folder=${folder}` : ""}`).then((all) => setPast(all.filter((r) => r.gist).slice(0, 30)), fail);
   }, [folder]);
 
+  const latest = useRef(context); // the person may go on typing while a file is read
+  latest.current = context;
+  const put = (text: string) => {
+    const all = add(latest.current, text);
+    const cut = !all.endsWith(text);
+    setContext(all);
+    return cut;
+  };
+
   const create = async (recordedAt?: number) => {
     const body = {
       template_id: formId,
@@ -70,6 +87,7 @@ export function PreparePage({ templateId }: { templateId: string }) {
       return;
     }
     setBusy(true);
+    if (reading) say("다 읽지 못한 파일은 넣지 않고 시작합니다."); // the talk does not wait for a paper
     try {
       if (way === "file" && file) {
         setProgress(0);
@@ -217,8 +235,9 @@ export function PreparePage({ templateId }: { templateId: string }) {
             </fieldset>
             <div className="field">
               <label htmlFor="context">미리 알려 줄 것</label>
-              <textarea id="context" className="input" maxLength={3000} value={context} onChange={(e) => setContext(e.target.value)} />
+              <textarea id="context" className="input" maxLength={ROOM} value={context} onChange={(e) => setContext(e.target.value)} />
               <p className="hint">참석자, 안건, 지난번 내용처럼 정리할 때 참고할 것. 기록에 그대로 옮기지는 않습니다.</p>
+              <PaperText busy={reading} onBusy={setReading} onText={put} full={context.length >= ROOM - 1} />
               {past.length > 0 && (
                 <select
                   className="input"
@@ -226,7 +245,7 @@ export function PreparePage({ templateId }: { templateId: string }) {
                   value=""
                   onChange={(e) => {
                     const r = past.find((p) => p.id === e.target.value);
-                    if (r) setContext((old) => `${old}${old && "\n"}지난번(${day(r.recorded_at)}) ${r.title}: ${r.gist}`.slice(0, 3000));
+                    if (r) setContext((old) => add(old, `지난번(${day(r.recorded_at)}) ${r.title}: ${r.gist}`));
                   }}
                 >
                   <option value="">지난 기록에서 가져오기</option>
@@ -271,6 +290,55 @@ export function PreparePage({ templateId }: { templateId: string }) {
         </div>
       </div>
     </main>
+  );
+}
+
+/** Puts the text of a file where the person can see and shorten it. The file itself is not kept. */
+type PaperProps = { busy: boolean; onBusy: (busy: boolean) => void; onText: (text: string) => boolean; full: boolean };
+
+function PaperText({ busy, onBusy, onText, full }: PaperProps) {
+  const [state, setState] = useState("");
+  const read = async (file: File) => {
+    if (file.size > PAPER_SIZE) return setState("파일이 너무 큽니다. 20MB까지 읽을 수 있습니다.");
+    onBusy(true);
+    setState(`‘${file.name}’을 읽고 있습니다.`);
+    try {
+      const { text, whole } = await api.post<{ text: string; whole: boolean }>("/paper-text", file);
+      const cut = onText(text);
+      setState(
+        [
+          cut ? `‘${file.name}’의 앞부분만 넣었습니다.` : `‘${file.name}’의 글을 넣었습니다.`,
+          !whole && "읽지 못한 쪽이 있으니 빠진 내용을 확인해 주세요.",
+          cut ? `모두 ${ROOM.toLocaleString()}자까지 들어가니, 필요한 대목만 남기고 줄여 주세요.` : "필요 없는 대목은 지워 주세요.",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      );
+    } catch (e) {
+      setState(e instanceof ApiError ? e.message : "파일을 읽지 못했습니다. 다시 골라 주세요.");
+    }
+    onBusy(false);
+  };
+  return (
+    <div className="row">
+      <label className="btn plain small">
+        파일에서 가져오기
+        <input
+          type="file"
+          className="sr"
+          accept={PAPERS}
+          disabled={busy || full}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = ""; // so that the same file can be picked again
+            if (file) void read(file);
+          }}
+        />
+      </label>
+      <p className="hint" role="status">
+        {state || "PDF, 워드(docx), 한글(hwpx), 텍스트. 파일은 저장하지 않고 글만 옮깁니다."}
+      </p>
+    </div>
   );
 }
 
