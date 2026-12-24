@@ -399,6 +399,36 @@ def test_a_new_recording_goes_before_the_second_listening(svc, boss):
     assert order == ["speech"] * 6 + ["listen"] + ["speech"] * 6 + ["listen"] * 11
 
 
+def test_people_take_turns(svc, boss, join):
+    """Many recordings of one person do not hold up the one of another."""
+    gate, order, speech = threading.Event(), [], svc.workers.speech
+
+    def wait(record, job):
+        gate.wait(10)
+        order.append(record["id"])
+        return speech(record, job)
+
+    svc.workers.speech = wait
+    kim = join("kim", "김실장")
+    mine = [start(boss) for _ in range(4)]
+    for rid in mine:
+        boss.post(f"/api/records/{rid}/upload", content=wav(3))
+    other = start(kim)
+    kim.post(f"/api/records/{other}/upload", content=wav(3))
+    for _ in range(100):  # until the first is in hand
+        if svc.workers._now.get("speech"):
+            break
+        time.sleep(0.02)
+    ahead = [boss.get(f"/api/records/{rid}/status").json()["ahead"] for rid in mine]
+    assert ahead[1:] == [2, 3, 4]
+    assert kim.get(f"/api/records/{other}/status").json()["ahead"] == 1
+    gate.set()
+    for rid in mine:
+        settle(boss, rid)
+    settle(kim, other)
+    assert order == [mine[0], other, *mine[1:]]
+
+
 def test_a_sentence_written_over_and_over_is_kept_once():
     assert clean("체온이 38.5도까지 올랐어요. " * 4 + "체온이 38.5도까지 올랐어요", 3) == "체온이 38.5도까지 올랐어요."
     assert clean("네 네 네 네 알겠습니다", 3) == "네 네 네 네 알겠습니다"

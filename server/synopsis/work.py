@@ -96,7 +96,10 @@ class Outdated(Exception):
 
 
 class Workers:
-    """Two lines of work, one thread each. The writer does what people wait for first."""
+    """Two lines of work, one thread each. The writer does what people wait for first.
+
+    Within a kind of work people take turns, so that twenty recordings of one person do not hold up the others.
+    """
 
     KINDS = {"speech": ("speech", "listen"), "writing": ("note", "sheet", "translation", "passages")}  # noqa: RUF012
 
@@ -104,6 +107,8 @@ class Workers:
         self.store, self.desk, self.writer = store, desk, writer
         self._wake = {name: threading.Event() for name in self.KINDS}
         self._stop = threading.Event()
+        self._turns: dict[str, dict[str, int]] = {name: {} for name in self.KINDS}  # who had a turn, and when
+        self._now: dict[str, int] = {}  # the job in hand
 
     def start(self) -> None:
         for name in self.KINDS:
@@ -129,6 +134,37 @@ class Workers:
             self.store.touch(record_id, status=WORKING, step=step, progress=0, error="")
         self._wake["speech" if kind in self.KINDS["speech"] else "writing"].set()
 
+    def line(self, name: str) -> list[dict[str, Any]]:
+        """The waiting jobs in the order they will be done, as far as is known now. The one in hand comes first."""
+        waiting: dict[str, dict[str, list[dict[str, Any]]]] = {kind: {} for kind in self.KINDS[name]}
+        out, hand, turns = [], self._now.get(name), dict(self._turns[name])
+        for job in self.store.db.all(
+            "SELECT j.*, r.owner_id FROM jobs j JOIN records r ON r.id = j.record_id ORDER BY j.id"
+        ):
+            if job["id"] == hand:
+                out.append(job)
+            elif job["kind"] in waiting:
+                waiting[job["kind"]].setdefault(job["owner_id"], []).append(job)
+        for people in waiting.values():
+            while people:  # the one whose last turn is longest ago
+                owner = min(people, key=lambda who: (turns.get(who, 0), people[who][0]["id"]))
+                out.append(people[owner].pop(0))
+                turns[owner] = max(turns.values(), default=0) + 1
+                if not people[owner]:
+                    del people[owner]
+        return out
+
+    def ahead(self, record_id: str, kind: str) -> int:
+        """How many jobs of this kind go before the one of this record."""
+        line = [
+            j["record_id"]
+            for name, kinds in self.KINDS.items()
+            if kind in kinds
+            for j in self.line(name)
+            if j["kind"] == kind
+        ]
+        return line.index(record_id) if record_id in line else 0
+
     def _loop(self, name: str) -> None:
         while not self._stop.is_set():
             try:
@@ -138,17 +174,16 @@ class Workers:
                 self._stop.wait(REST)
 
     def _work(self, name: str) -> None:
-        db, kinds = self.store.db, self.KINDS[name]
-        order = " ".join(f"WHEN '{kind}' THEN {n}" for n, kind in enumerate(kinds))
-        marks = ",".join("?" * len(kinds))
+        db, turns = self.store.db, self._turns[name]
         while not self._stop.is_set():
-            row = db.one(
-                f"SELECT * FROM jobs WHERE kind IN ({marks}) ORDER BY CASE kind {order} END, id LIMIT 1", *kinds
-            )
+            self._now.pop(name, None)
+            row = next(iter(self.line(name)), None)
             if not row:
                 self._wake[name].wait(timeout=30)
                 self._wake[name].clear()
                 continue
+            self._now[name] = row["id"]
+            turns[row["owner_id"]] = max(turns.values(), default=0) + 1
             db.run("UPDATE jobs SET tries = tries + 1 WHERE id = ?", row["id"])
             error, done = "", True
             try:
