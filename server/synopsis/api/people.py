@@ -144,8 +144,9 @@ def login(body: SignIn, request: Request, response: Response, svc: Svc, log: Log
 
 
 @router.post("/logout")
-def logout(request: Request, response: Response, svc: Svc, log: Log) -> dict:
-    """Also without a session: it may have ended here, but not at the company's sign-in server."""
+def logout(request: Request, response: Response, svc: Svc, log: Log, company: bool = False) -> dict:
+    """Also without a session: it may have ended here, but not at the company's sign-in server.
+    The page then says whether it was a `company` account."""
     token = request.cookies.get(auth.COOKIE, "")
     user = auth.session_user(svc.db, token, svc.cfg.session_hours)
     kept = auth.session_pass(svc.db, token)
@@ -153,7 +154,7 @@ def logout(request: Request, response: Response, svc: Svc, log: Log) -> dict:
     if user:
         log(user, "logout")
     response.delete_cookie(auth.COOKIE, path="/")
-    there = svc.sso is not None and (bool(kept) or not user)
+    there = svc.sso is not None and (bool(kept) or (company and not user))
     out = svc.sso.way_out(kept, _here(request, svc) + "/") if there else None
     return {"ok": True, "next": out, "still_in": there and not out}  # still in at the company's server
 
@@ -211,11 +212,11 @@ def company_back(request: Request, svc: Svc, log: Log, code: str = "", state: st
         key = f"company:{request.client.host if request.client else ''}"
         if not svc.brake.wait(key):  # anyone can come here with an error, as often as they like
             log(None, "login_failed", detail="회사 로그인 서버에서 거절하거나 취소함")
-        svc.brake.failed(key)
+            svc.brake.failed(key)
         return _refused("no" if error == "access_denied" else "again")
     try:
         person, kept = svc.sso.sign_in(code, secret, _back(request, svc))
-        user, new = directory.admit(svc.db, person, person.login, unique=False)
+        user, new = directory.admit(svc.db, person, person.login)
     except sso.Refused:
         return _refused("again")
     except directory.Taken:

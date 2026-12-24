@@ -16,7 +16,7 @@ import secrets
 import ssl
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
@@ -31,6 +31,7 @@ from .netguard import private_addresses
 log = logging.getLogger("synopsis")
 TIMEOUT = 10  # seconds
 KNOWN_FOR = 3600  # seconds until the server is asked for its addresses again
+GRACE = 4 * 3600  # seconds to finish a recording
 SLACK = 60  # seconds that two clocks may differ
 HANGUL = re.compile("[가-힣]+")
 KIND = "oidc:"  # how the lasting ids of these people start
@@ -54,9 +55,10 @@ class Pass:
 
     refresh: str
     id_token: str
+    refused: float = 0  # when the server first said no, while a recording was going on
 
     def __str__(self) -> str:
-        return dumps({"refresh": self.refresh, "id_token": self.id_token})
+        return dumps(asdict(self))
 
     @classmethod
     def read(cls, kept: str) -> Pass:
@@ -198,12 +200,13 @@ class Sso:
             value = said.get(name)
             return " ".join(value.split())[:60] if isinstance(value, str) else ""
 
-        login = text("preferred_username") or text("upn") or text("email") or said["sub"][:60]
+        unique = text("preferred_username")
+        login = unique or text("upn") or text("email") or said["sub"][:60]
         family, given = text("family_name"), text("given_name")
         # Many servers put the family name last, whatever the language
         korean = HANGUL.fullmatch(family) and HANGUL.fullmatch(given)
         name = family + given if korean else text("name") or f"{given} {family}".strip() or login
-        person = Person(f"{KIND}{self._issuer}#{said['sub']}", login, name, "", False)
+        person = Person(f"{KIND}{self._issuer}#{said['sub']}", login, name, "", False, bool(unique))
         return person, Pass(_str(got.get("refresh_token")), got["id_token"])
 
     def still(self, kept: Pass, key: str) -> Pass:
@@ -279,34 +282,30 @@ def sign_out_refused(db: Database, sso: Sso, hours: float) -> list[dict[str, Any
     """End the sessions of people the server no longer lets in. If it does not answer, nobody is signed out.
 
     All of these sessions end `hours` after they began, used or not: some servers go on giving tokens to a
-    person who may no longer come in, and some give nothing to ask with. Whoever is recording may finish first."""
-    recording = "SELECT owner_id FROM records WHERE status = 'recording'"
-    db.run(
-        "DELETE FROM sessions WHERE created_at < ? AND user_id IN (SELECT id FROM users WHERE directory LIKE ?)"
-        f" AND user_id NOT IN ({recording})",
-        time.time() - hours * 3600,
-        f"{KIND}%",
-    )
-    gone = []
+    person who may no longer come in, and some give nothing to ask with. Whoever is recording may finish first,
+    within GRACE."""
+    gone, answers, at = [], True, time.time()
     for row in db.all(
-        "SELECT s.token, s.pass, u.id, u.login, u.name, u.directory FROM sessions s"
-        " JOIN users u ON u.id = s.user_id WHERE u.directory LIKE ?",
+        "SELECT s.token, s.pass, s.created_at, u.id, u.login, u.name, u.directory, EXISTS (SELECT 1 FROM records r"
+        " WHERE r.owner_id = u.id AND (r.status = 'recording' OR r.status = 'paused' AND r.updated_at > ?)) AS busy"
+        " FROM sessions s JOIN users u ON u.id = s.user_id WHERE u.directory LIKE ?",
+        at - 600,  # the connection may only have dropped for a moment
         f"{KIND}%",
     ):
-        kept = Pass.read(row["pass"])
-        if not kept.refresh:
-            continue
-        try:
-            fresh = sso.still(kept, row["directory"])
-        except Refused:
-            if not db.value(f"SELECT 1 WHERE ? IN ({recording})", row["id"]):
-                db.run("DELETE FROM sessions WHERE token = ?", row["token"])
-                gone.append(row)
-        except Away as e:
-            log.error("Could not ask who has left the company: %s", e)
-            break
-        except SsoError as e:  # this one answer: the others are still asked about
-            log.error("Could not ask whether %s may still come in: %s", row["login"], e)
-        else:
-            db.run("UPDATE sessions SET pass = ? WHERE token = ?", str(fresh), row["token"])
+        kept, over = Pass.read(row["pass"]), row["created_at"] + hours * 3600
+        if kept.refresh and answers and at < over:
+            try:
+                kept = sso.still(kept, row["directory"])
+            except Refused:
+                kept = replace(kept, refused=kept.refused or at)
+            except Away as e:
+                log.error("Could not ask who has left the company: %s", e)
+                answers = False
+            except SsoError as e:  # this one answer: the others are still asked about
+                log.error("Could not ask whether %s may still come in: %s", row["login"], e)
+            db.run("UPDATE sessions SET pass = ? WHERE token = ?", str(kept), row["token"])
+        ends = min(kept.refused or over, over)
+        if at >= ends + (GRACE if row["busy"] else 0):
+            db.run("DELETE FROM sessions WHERE token = ?", row["token"])
+            gone.append(row)
     return gone

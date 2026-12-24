@@ -107,7 +107,7 @@ export function Top({ at }: { at: string }) {
   const { user, refresh } = useHere();
   const [open, setOpen] = useState<"" | "look" | "password">("");
   const leave = () =>
-    api.post<{ next: string | null; still_in: boolean }>("/logout").then(async ({ next, still_in }) => {
+    api.post<{ next: string | null; still_in: boolean }>(`/logout${user.company ? "?company=1" : ""}`).then(async ({ next, still_in }) => {
       go("/");
       await refresh(); // nothing of this person is left for the back button
       if (next) location.replace(next); // out of the company's sign-in server too

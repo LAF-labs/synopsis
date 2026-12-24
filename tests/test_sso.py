@@ -9,6 +9,7 @@ import httpx
 import pytest
 from conftest import PASSWORD
 from fastapi.testclient import TestClient
+from synopsis import sso
 from synopsis.config import Config
 from synopsis.db import now
 from synopsis.sso import Away, Sso, SsoError
@@ -180,10 +181,31 @@ def test_nobody_is_signed_out_while_recording(svc, app, boss, company):
     svc.db.run("UPDATE sessions SET created_at = ?", now() - 11 * 3600)
     del company.people["01"]
     svc.workers.sign_out_gone()
+    svc.db.run("UPDATE records SET status = 'paused'")  # the connection dropped for a moment
+    svc.workers.sign_out_gone()
     assert user(kim)
     svc.db.run("UPDATE records SET status = 'ready'")
     svc.workers.sign_out_gone()
     assert user(kim) is None
+
+
+def test_a_recording_that_never_ends_is_no_way_to_stay(svc, app, boss, company, monkeypatch):
+    kim, _ = enter(app, company)
+    kim.post("/api/records", json={"template_id": "meeting", "consent": {"told": True}})
+    svc.db.run("UPDATE records SET status = 'recording'")
+    del company.people["01"]
+    svc.workers.sign_out_gone()
+    assert user(kim)
+    monkeypatch.setattr(sso, "GRACE", 0)
+    svc.workers.sign_out_gone()
+    assert user(kim) is None
+
+
+def test_a_login_given_to_somebody_else(svc, app, boss, company):
+    old, _ = enter(app, company)
+    company.people = {"02": company.people["01"]}
+    new, _ = enter(app, company, "02")
+    assert user(new)["login"] == "kim" and user(old) is None
 
 
 def test_two_people_shown_with_the_same_login(svc, app, boss, company):
@@ -197,7 +219,8 @@ def test_two_people_shown_with_the_same_login(svc, app, boss, company):
 def test_signing_out_after_the_session_has_ended(svc, app, boss, company):
     kim, _ = enter(app, company)
     svc.db.run("DELETE FROM sessions")
-    assert urlsplit(kim.post("/api/logout").json()["next"]).path.endswith("/logout")
+    assert urlsplit(kim.post("/api/logout?company=1").json()["next"]).path.endswith("/logout")
+    assert kim.post("/api/logout").json()["next"] is None  # it was an account of Synopsis
 
 
 def test_errors_from_anywhere_do_not_fill_the_access_log(app, boss, company):
