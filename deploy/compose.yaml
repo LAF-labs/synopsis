@@ -51,6 +51,7 @@ services:
 
   relay: # 다른 장비의 모델 서버를 쓸 때, 적어 둔 사내 주소로만 이어 주는 길
     image: synopsis
+    pull_policy: never # 위에서 빌드한 것
     profiles: [relay]
     restart: unless-stopped
     read_only: true
@@ -61,6 +62,7 @@ services:
 
   models:
     image: synopsis
+    pull_policy: never # 위에서 빌드한 것
     profiles: [setup]
     command: ["synopsis", "models"]
     volumes: ["models:/models"]

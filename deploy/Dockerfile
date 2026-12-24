@@ -10,6 +10,8 @@ RUN npm run build
 # so it is built from a fixed commit. Replace this stage with the package from PyPI once 2.0.5 is out.
 FROM python:3.12-slim AS speech
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake git
+# Only the library. The command-line programs take longer to build and download one more library, for microphones.
+ENV SHERPA_ONNX_CMAKE_ARGS="-DCMAKE_BUILD_TYPE=Release -DSHERPA_ONNX_ENABLE_BINARY=OFF -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF"
 RUN pip wheel --no-deps --wheel-dir /wheels \
     "git+https://github.com/k2-fsa/sherpa-onnx@ad851e937bf70b2f8fa6eb6d94aa52c1989d86e4"
 

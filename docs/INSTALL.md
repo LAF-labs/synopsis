@@ -15,7 +15,7 @@
 
 ## Docker로 설치
 
-> 구성 파일의 문법은 검사했지만, 이미지를 빌드해 띄워 보지는 못했습니다.
+> CPU 4코어에서 이미지 빌드에 6분 30초가 걸렸고, 띄워서 예시 대화의 받아쓰기와 정리까지 확인했습니다. 이때 바탕 이미지는 `python:3.12-slim`(Debian) 대신 Ubuntu 24.04였고, 언어 모델 컨테이너는 같은 llama.cpp를 직접 담은 것이었습니다. GPU 설정은 확인하지 못했습니다.
 
 ```bash
 cd deploy
@@ -32,7 +32,18 @@ docker compose up -d
 
 사내용 인증서라 처음에는 브라우저가 경고합니다. `docker compose cp door:/data/caddy/pki/authorities/local/root.crt .`로 꺼낸 인증서를 PC와 휴대폰에 신뢰하는 인증서로 등록하면 사라집니다.
 
-**인터넷이 없는 곳**에는 인터넷이 되는 PC에서 이미지를 `docker save`로, 음성 모델은 `synopsis models`로 받아 옮깁니다.
+**인터넷이 없는 곳**에는 인터넷이 되는 PC에서 위의 `models`까지 한 뒤 이미지와 음성 모델을 파일로 옮깁니다. `.env`까지 채운 `deploy` 폴더와 그 안의 GGUF 모델 파일도 함께 옮깁니다. 두 장비의 CPU 종류(x86-64나 ARM64)가 같아야 합니다. 명령은 Linux나 macOS의 터미널, Windows에서는 WSL에서 실행합니다. PowerShell에서는 모델 파일이 깨집니다.
+
+```bash
+# 인터넷이 되는 PC
+docker compose pull --ignore-buildable
+docker save -o images.tar $(docker compose config --images | sort -u)
+docker compose run --rm -T models tar c -C /models . > models.tar
+# 설치할 서버
+docker load -i images.tar
+docker compose run --rm -T models tar x -C /models < models.tar
+docker compose up -d
+```
 
 ## Docker 없이
 
