@@ -133,7 +133,7 @@ def to_float(samples: np.ndarray) -> np.ndarray:
 def noisy(sound: np.ndarray, heard: Sequence[tuple[int, int]]) -> bool:
     """Whether voices hardly stand out from the room for most of the time that people talk (`heard`, in ms).
 
-    In each half minute the loudest moments are held against the quietest. Measured with noise mixed into sentences
+    In each half minute, or longer if little is said, the loudest words are held against the quietest moments. Measured with noise mixed into sentences
     read across a room: below MARGIN one letter in six and more came out wrong instead of one in fourteen.
     web/src/recorder/room.ts does the same while people record."""
     step, window = RATE // 20, 600
@@ -142,7 +142,10 @@ def noisy(sound: np.ndarray, heard: Sequence[tuple[int, int]]) -> bool:
     talk = np.zeros(len(loud), bool)
     for start, end in heard:
         talk[max(0, start) // 50 : max(0, end) // 50] = True
-    # A stretch with little talk in it tells the room, but not the voices
-    told = [slice(i, i + window) for i in range(0, len(loud), window) if talk[i : i + window].sum() >= 100]
-    buried = [np.subtract(*np.percentile(loud[part], [95, 10])) < MARGIN for part in told]
-    return bool(sum(buried) * 2 > len(told))
+    told, first = [], 0
+    for end in range(window, len(loud) + window, window):
+        words = loud[first:end][talk[first:end]]
+        if len(words) >= 100:  # with less talk the voices can't be told yet
+            told.append(np.percentile(words, 93) - np.percentile(loud[first:end], 10) < MARGIN)
+            first = end
+    return bool(sum(told) * 2 > len(told))

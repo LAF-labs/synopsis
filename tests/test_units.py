@@ -185,3 +185,6 @@ def test_a_loud_room_is_told_from_a_quiet_one():
     # The first minute without any sound, then a loud room
     late = np.concatenate([np.zeros(60 * RATE, np.float32), room(talk(120), 0.02)])
     assert noisy(late, [(60_000, 180_000)])
+    # A few words now and then beside a machine
+    seldom = np.concatenate([np.concatenate([talk(4), np.zeros(26 * RATE)]) for _ in range(6)])
+    assert noisy(room(seldom, 0.02), [(i * 30_000, i * 30_000 + 4000) for i in range(6)])
