@@ -38,6 +38,7 @@ LETTER_SYSTEM = SYSTEM.format(**_LETTER)
 SYSTEM = SYSTEM.format(**_NOTE)
 
 
+CHANGED = "뒤에서 바뀐 것 같습니다"
 EXTRA = 200  # letters in who, due and when
 _LABEL = re.compile(r"화자 \d+")
 _UNIT_GAP = re.compile(rf"(?<=\d) (?=(?:{UNITS}|[천만억조%℃]|mg|ml|kg|cm))")
@@ -187,7 +188,7 @@ def write_note(
     parts = split(lines, max(1500, writer.budget - len(background)))
     known = {x.number for x in lines}
     single = len(parts) == 1
-    items: list[Item] = []
+    found: list[list[Item]] = []
     answer: dict[str, Any] = {}
     for i, part in enumerate(parts):
         where = "" if single else f"\n\n긴 대화의 {len(parts)}부분 중 {i + 1}번째입니다."
@@ -196,45 +197,92 @@ def write_note(
             f"\n\n{'기록' if from_note else '대화'}:\n{transcript(part)}"
         )
         answer = writer.ask(system, prompt, _schema(sections, single))
-        items += _read(answer, sections, known)
+        found.append(_read(answer, sections, known))
         progress((i + 1) / (len(parts) + (0 if single else 1)))
+    items = [i for part in found for i in part]
     if not single:
-        items, answer = _merge(writer, system, sections, items, known)
+        items, answer = _merge(writer, system, sections, found)
     for item in items:
-        item.flags = examine(item, lines)
+        item.flags += examine(item, lines)
     return Note(tidy(str(answer.get("title", ""))), tidy(str(answer.get("gist", ""))), items)
 
 
 def _merge(
-    writer: Writer, system: str, sections: Sequence[dict[str, str]], items: list[Item], known: set[int]
+    writer: Writer, system: str, sections: Sequence[dict[str, str]], found: list[list[Item]]
 ) -> tuple[list[Item], dict[str, Any]]:
-    """Join the parts section by section: drop repeats and keep the latest state of each matter."""
+    """Join the parts. The model only points at rows that are no longer needed: asked to write the joined
+    list itself, it loses rows."""
     merged: list[Item] = []
     for s in sections:
-        mine = [i for i in items if i.section == s["key"]]
-        size = sum(len(i.text) for i in mine)
-        if len(mine) < 2 or size > writer.budget:
-            merged += mine
-            continue
-        rows = "\n".join(
-            f"- {' / '.join([*i.extra.values(), i.text])} (근거 {', '.join(map(str, i.cites))})" for i in mine
-        )
-        prompt = (
-            f"긴 대화를 나눠 정리한 '{s['title']}' 칸입니다. 이 칸에 넣을 것: {s['guide']}\n"
-            "되풀이되는 줄은 하나로 합치고 근거 번호도 합치세요. 뒤에서 바뀐 내용은 마지막 내용으로 적으세요."
-            f" 서로 다른 내용은 버리지 마세요.\n\n{rows}"
-        )
-        schema = _schema([s], False)
-        schema["properties"][s["key"]]["maxItems"] = 40
-        merged += _read(writer.ask(system, prompt, schema), [s], known) or mine
+        mine = [(n, i) for n, part in enumerate(found) for i in part if i.section == s["key"]]
+        merged += _settle(writer, system, _without_repeats(mine))
     rows = "\n".join(f"- {i.text}" for i in merged)[: writer.budget]
     head = {"type": "object", "additionalProperties": False, "required": ["gist", "title"]}
     head["properties"] = {
         "gist": {"type": "string", "maxLength": 200},
         "title": {"type": "string", "maxLength": 40},
     }
-    prompt = f"정리한 기록입니다. gist에 한두 문장 요약을, title에 20자 안팎의 제목을 적으세요.\n\n{rows}"
+    prompt = f"정리한 기록입니다. gist에는 무엇을 다룬 대화이고 가장 중요한 결과가 무엇인지 두 문장 안으로 적으세요. 모두 늘어놓지 마세요. title에는 20자 안팎의 제목을 적으세요.\n\n{rows}"
     return merged, writer.ask(system, prompt, head)
+
+
+Numbered = list[tuple[int, Item]]  # with the part of the talk that it comes from
+
+
+def _without_repeats(rows: Numbered) -> Numbered:
+    """The parts overlap by a few lines, so what is said there is written twice."""
+    kept: Numbered = []
+    alike = _alike(rows, 0.4)
+    for b, (part, item) in enumerate(rows):
+        twin = next(
+            (x for a, (_, x) in enumerate(rows[:b]) if (a, b) in alike and set(x.cites) & set(item.cites)), None
+        )
+        if twin:
+            twin.cites = sorted({*twin.cites, *item.cites})
+            twin.extra = item.extra | twin.extra
+        else:
+            kept.append((part, item))
+    return kept
+
+
+def _alike(rows: Numbered, share: float) -> list[tuple[int, int]]:
+    """Rows of different parts that share words. Words that are in many rows say nothing."""
+    words = [pairs(i.text) for _, i in rows]
+    often = Counter(w for row in words for w in row)
+    words = [{w for w in row if often[w] <= max(3, len(rows) // 5)} for row in words]
+    return [
+        (a, b)
+        for b in range(len(rows))
+        for a in range(b)
+        if rows[a][0] != rows[b][0] and len(words[a] & words[b]) >= max(2, share * min(len(words[a]), len(words[b])))
+    ]
+
+
+def _settle(writer: Writer, system: str, rows: Numbered) -> list[Item]:
+    """Without what was said again later in the talk, and with a mark on what seems to have changed."""
+    items = [i for _, i in rows]
+    alike = {str(n): pair for n, pair in enumerate(_alike(rows, 0.25)[:40], 1)}
+    if not alike:
+        return items
+    said = [" / ".join([i.text, *i.extra.values()]) for i in items]
+    listed = "\n".join(f"[{n}] 앞: {said[a]}\n    뒤: {said[b]}" for n, (a, b) in alike.items())
+    prompt = (
+        "긴 대화를 나눠 정리한 줄을 앞뒤로 짝지었습니다. 짝마다 하나를 고르세요.\n"
+        "- 바뀜: 같은 일의 날짜, 금액, 방법, 결정이 뒤에서 달라짐\n- 같음: 같은 내용을 한 번 더 적음\n"
+        f"- 다름: 서로 다른 일이거나, 같은 일의 다른 내용\n\n{listed}"
+    )
+    answer = {"type": "string", "enum": ["바뀜", "같음", "다름"]}
+    schema = {"type": "object", "additionalProperties": False, "required": list(alike)}
+    judged = writer.ask(system, prompt, schema | {"properties": dict.fromkeys(alike, answer)})
+    gone: set[int] = set()
+    for n, (a, b) in alike.items():
+        if judged.get(n) == "바뀜" and CHANGED not in items[a].flags:
+            items[a].flags.append(CHANGED)  # the model may be wrong, so a person decides
+        elif judged.get(n) == "같음" and not {a, b} & gone:
+            items[b].cites = sorted({*items[a].cites, *items[b].cites})
+            items[b].extra = items[a].extra | items[b].extra
+            gone.add(a)
+    return [i for n, i in enumerate(items) if n not in gone]
 
 
 def guess_roles(writer: Writer, roles: Sequence[str], lines: Sequence[Line], speakers: Sequence[str]) -> dict[str, str]:
@@ -342,6 +390,6 @@ def _answer(writer: Writer, lines: Sequence[Line], text: str, question: str) -> 
         text = tidy(str(raw.get("text", "")))
         if text:
             item = Item("answer", text, sorted({c for c in raw.get("cites", []) if c in said}))
-            item.flags = examine(item, lines)
+            item.flags += examine(item, lines)
             items.append(item)
     return items

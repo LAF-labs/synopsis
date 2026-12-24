@@ -13,7 +13,7 @@ from synopsis.relay import open_way
 from synopsis.speech.asr import clean
 from synopsis.speech.diarize import FRAME_MS, join_alike, segments, speech_map
 from synopsis.writer.llm import Writer, WriterError
-from synopsis.writer.notes import Line, _relevant, split, tidy
+from synopsis.writer.notes import CHANGED, Line, _relevant, split, tidy, write_note
 
 
 @pytest.fixture(autouse=True)
@@ -204,3 +204,56 @@ def test_a_silent_server_and_a_missing_one_are_told_apart():
         writer_that(missing).ask("", "", {})
     with pytest.raises(WriterError, match="500"):
         writer_that(lambda _: httpx.Response(500)).ask("", "", {})
+
+
+class PartByPart:
+    """A model that writes what it is told to for each part of a long talk."""
+
+    budget = 1500
+
+    def __init__(self, parts, judged):
+        self.parts, self.judged, self.asked = iter(parts), judged, ""
+
+    def ask(self, system, prompt, schema):
+        fields = schema["properties"]
+        if "gist" in fields:
+            return {"gist": "요약", "title": "제목"}
+        if "decisions" in fields:
+            return {"decisions": [{"text": text, "cites": cites} for text, cites in next(self.parts)]}
+        self.asked = prompt
+        return dict(zip(fields, self.judged, strict=True))
+
+
+def long_note(parts, judged=()):
+    lines = [Line(n, "화자 1", "가" * 90) for n in range(1, 26)]
+    writer = PartByPart(parts, judged)
+    note = write_note(writer, [{"key": "decisions", "title": "결정", "guide": "", "shape": "list"}], lines)
+    return [(i.text, i.cites, CHANGED in i.flags) for i in note.items], writer
+
+
+def test_joining_the_parts_of_a_long_talk_loses_nothing():
+    parts = [[("벨트를 모두 바꾸기로 함", [2]), ("창고를 옮기기로 함", [3])], [("설명서에 그림을 넣기로 함", [20])]]
+    items, writer = long_note(parts)
+    assert [text for text, *_ in items] == [
+        "벨트를 모두 바꾸기로 함",
+        "창고를 옮기기로 함",
+        "설명서에 그림을 넣기로 함",
+    ]
+    assert not writer.asked  # nothing alike, so there is nothing to ask
+
+
+def test_what_the_parts_share_is_written_once():
+    parts = [[("벨트를 모두 바꾸기로 함", [14])], [("벨트를 전부 바꾸기로 함", [14, 15])]]
+    assert long_note(parts)[0] == [("벨트를 모두 바꾸기로 함", [14, 15], False)]
+
+
+def test_a_repeat_goes_and_a_change_stays_with_a_mark():
+    parts = [
+        [("1월 12일에 출시하기로 함", [2]), ("벨트를 모두 바꾸기로 함", [3])],
+        [("출시를 1월 19일로 미루기로 함", [20]), ("벨트를 전부 바꾸기로 함", [21])],
+    ]
+    assert long_note(parts, ["바뀜", "같음"])[0] == [
+        ("1월 12일에 출시하기로 함", [2], True),
+        ("출시를 1월 19일로 미루기로 함", [20], False),
+        ("벨트를 전부 바꾸기로 함", [3, 21], False),
+    ]
