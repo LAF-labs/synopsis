@@ -1,7 +1,9 @@
 import asyncio
 import itertools
+import json
 import socket
 
+import httpx
 import numpy as np
 import pytest
 from synopsis import config, netguard
@@ -162,3 +164,43 @@ def test_the_relay_opens_only_to_private_servers():
 
     assert asyncio.run(ask("127.0.0.1:{port}")) == b"hello hi"
     assert asyncio.run(ask("8.8.8.8:{port}")) == b""
+
+
+def writer_that(answers) -> Writer:
+    writer = Writer(Config(llm_url="http://127.0.0.1:8080/v1"))
+    writer._http = httpx.Client(transport=httpx.MockTransport(answers))
+    return writer
+
+
+def test_an_answer_is_taken_word_by_word():
+    def in_pieces(request):
+        assert json.loads(request.content)["stream"] is True
+        pieces = [
+            {"delta": {"role": "assistant", "content": None}},
+            *({"delta": {"content": c}} for c in '{"a": "예산"}'),
+        ]
+        lines = [": still here", *(f"data: {json.dumps({'choices': [p]})}" for p in pieces)]
+        lines += [f"data: {json.dumps({'choices': [], 'usage': {}})}", "data: [DONE]"]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text="\n\n".join(lines))
+
+    assert writer_that(in_pieces).ask("", "", {}) == {"a": "예산"}
+
+
+def test_a_server_that_answers_all_at_once_will_do():
+    answer = {"choices": [{"message": {"content": '<think>{</think>{"a": 1}'}}]}
+    assert writer_that(lambda _: httpx.Response(200, json=answer)).ask("", "", {}) == {"a": 1}
+
+
+def test_a_silent_server_and_a_missing_one_are_told_apart():
+    def silent(request):
+        raise httpx.ReadTimeout("")
+
+    def missing(request):
+        raise httpx.ConnectError("")
+
+    with pytest.raises(WriterError, match="답하지 않습니다"):
+        writer_that(silent).ask("", "", {})
+    with pytest.raises(WriterError, match="연결할 수 없습니다"):
+        writer_that(missing).ask("", "", {})
+    with pytest.raises(WriterError, match="500"):
+        writer_that(lambda _: httpx.Response(500)).ask("", "", {})

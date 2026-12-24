@@ -78,7 +78,7 @@ Active Directory나 다른 LDAP 서버의 아이디와 비밀번호로 들어올
 | `SYNOPSIS_LLM_URL` | `http://127.0.0.1:8080/v1` | 언어 모델 서버 (OpenAI 방식, JSON 스키마 응답 지원) |
 | `SYNOPSIS_LLM_MODEL`, `SYNOPSIS_LLM_KEY` | `local`, 없음 | 모델 이름과 접속 키 |
 | `SYNOPSIS_LLM_CONTEXT` | `16384` | 모델이 한 번에 읽는 길이. 크면 긴 대화를 나누지 않고 정리합니다 |
-| `SYNOPSIS_LLM_TIMEOUT` | `900` | 답을 기다리는 시간(초) |
+| `SYNOPSIS_LLM_TIMEOUT` | `900` | 모델이 이만큼 아무 말이 없으면 그만 기다림(초) |
 | `SYNOPSIS_ASR` | `whisper` | `whisper`, `qwen3`, `openai`(GPU 전사 서버) |
 | `SYNOPSIS_ASR_URL`, `SYNOPSIS_ASR_MODEL` | 없음, `whisper-large-v3` | `openai`일 때의 서버 |
 | `SYNOPSIS_SECOND` | `auto` | 숫자를 다시 들을 모델. `auto`는 받아쓰기에 쓰지 않은 쪽, 그 밖에 `whisper`, `qwen3`, `off` |
