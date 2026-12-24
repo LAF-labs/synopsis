@@ -1,0 +1,12 @@
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+	default_sni {$SYNOPSIS_HOST} # browsers send no name when the address is an IP
+}
+
+{$SYNOPSIS_HOST} {
+	tls internal
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy synopsis:8800
+}

@@ -1,0 +1,71 @@
+# 처음 한 번: docker compose run --rm models   (음성 모델 내려받기, 인터넷 필요)
+# 그다음부터: docker compose up -d             (인터넷 없이 돌아감)
+name: synopsis
+
+services:
+  door: # HTTPS. 밖에서 닿는 것은 이 컨테이너뿐입니다.
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["443:443"]
+    environment:
+      SYNOPSIS_HOST: ${SYNOPSIS_HOST:?.env 파일에 접속할 이름이나 IP를 적어 주세요}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - door:/data
+    networks: [front, inside]
+    depends_on: [synopsis]
+
+  synopsis:
+    build: { context: .., dockerfile: deploy/Dockerfile }
+    image: synopsis
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      SYNOPSIS_LLM_URL: ${SYNOPSIS_LLM_URL:-http://writer:8080/v1}
+      SYNOPSIS_LLM_MODEL: ${SYNOPSIS_LLM_MODEL:-local}
+      SYNOPSIS_LLM_CONTEXT: ${SYNOPSIS_LLM_CONTEXT:-16384}
+      SYNOPSIS_ASR: ${SYNOPSIS_ASR:-whisper}
+      SYNOPSIS_ASR_URL: ${SYNOPSIS_ASR_URL:-}
+      SYNOPSIS_ASR_MODEL: ${SYNOPSIS_ASR_MODEL:-whisper-large-v3}
+    volumes:
+      - data:/data
+      - key:/key
+      - models:/models:ro
+    networks: [inside]
+
+  writer: # 정리를 쓰는 언어 모델
+    profiles: [writer]
+    image: ${WRITER_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
+    restart: unless-stopped
+    command: ["-m", "/llm/${WRITER_FILE:-model.gguf}", "--host", "0.0.0.0", "--port", "8080", "-c", "${SYNOPSIS_LLM_CONTEXT:-16384}", "-np", "1", "-ngl", "99", "--jinja"]
+    volumes: ["./llm:/llm:ro"]
+    networks: [inside]
+    # NVIDIA GPU를 쓸 때 아래 줄의 주석을 풀고 WRITER_IMAGE를 ghcr.io/ggml-org/llama.cpp:server-cuda로 바꾸세요.
+    # deploy: { resources: { reservations: { devices: [{ driver: nvidia, count: all, capabilities: [gpu] }] } } }
+
+  relay: # 다른 장비의 모델 서버를 쓸 때, 적어 둔 그 주소로만 이어 주는 길
+    image: caddy:2
+    profiles: [relay]
+    restart: unless-stopped
+    environment:
+      MODEL_SERVER: ${MODEL_SERVER:-}
+      SPEECH_SERVER: ${SPEECH_SERVER:-}
+    volumes: ["./relay.Caddyfile:/etc/caddy/Caddyfile:ro"]
+    networks: { front: {}, inside: { aliases: [writer] } }
+
+  models:
+    image: synopsis
+    profiles: [setup]
+    command: ["synopsis", "models"]
+    volumes: ["models:/models"]
+    networks: [front]
+
+networks:
+  front:
+  inside:
+    internal: true # 기록을 다루는 컨테이너에는 인터넷으로 나가는 길이 없습니다.
+
+volumes: { data: {}, key: {}, models: {}, door: {} }

@@ -1,0 +1,10 @@
+.git
+.venv
+**/node_modules
+**/dist
+**/__pycache__
+data
+models
+deploy/llm
+*.key
+.env

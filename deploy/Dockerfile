@@ -1,0 +1,29 @@
+# The page
+FROM node:22-slim AS web
+WORKDIR /web
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
+COPY web/ ./
+RUN npm run build
+
+# The speech library. Speaker separation with Nemotron is newer than the last release (2.0.4),
+# so it is built from a fixed commit. Replace this stage with the package from PyPI once 2.0.5 is out.
+FROM python:3.12-slim AS speech
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential cmake git
+RUN pip wheel --no-deps --wheel-dir /wheels \
+    "git+https://github.com/k2-fsa/sherpa-onnx@ad851e937bf70b2f8fa6eb6d94aa52c1989d86e4"
+
+FROM python:3.12-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY --from=speech /wheels /wheels
+COPY pyproject.toml README.md LICENSE NOTICE ./
+COPY server/ server/
+RUN pip install --no-cache-dir /wheels/*.whl . && rm -rf /wheels
+COPY --from=web /web/dist web/dist
+RUN useradd --uid 10001 synopsis && mkdir -p /data /key /models && chown synopsis /data /key /models
+USER synopsis
+ENV SYNOPSIS_DATA_DIR=/data SYNOPSIS_KEY_FILE=/key/master.key SYNOPSIS_MODELS_DIR=/models SYNOPSIS_WEB_DIR=/app/web/dist
+VOLUME ["/data", "/key", "/models"]
+EXPOSE 8800
+CMD ["synopsis", "serve", "--host", "0.0.0.0", "--proxy", "*"]
