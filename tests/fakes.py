@@ -70,6 +70,7 @@ class FakeWriter:
     def __init__(self):
         self.prompts: list[str] = []
         self.systems: list[str] = []
+        self.roles = {"의사": ["화자 1"], "환자": ["화자 2"]}
         self.hold = threading.Event()
         self.hold.set()
 
@@ -104,8 +105,8 @@ class FakeWriter:
                 out[key] = "출시일 정하기"
             elif key == "gist":
                 out[key] = "출시일을 1월 12일로 정함."
-            elif "enum" in field:
-                out[key] = field["enum"][0]
+            elif "enum" in field["items"]:  # who has this role
+                out[key] = [who for who in self.roles.get(key, []) if who in field["items"]["enum"]]
             else:
                 line = {"text": "1월 12일에 출시하기로 함", "cites": [3 if "[3]" in prompt else 1]}
                 if "who" in field["items"]["properties"]:

@@ -16,7 +16,7 @@ import numpy as np
 
 from . import audit
 from .audio import RATE, AudioError, decode, encode_mp3, to_float
-from .db import dumps, now
+from .db import Database, dumps, now
 from .directory import Directory, sign_out_gone
 from .records import FAILED, READY, SILENCE, WORKING, Store, correct
 from .speech.asr import SECOND, Desk
@@ -60,12 +60,21 @@ def checked_lines(store: Store, record_id: str) -> tuple[list[Line], dict[int, l
     return lines, {n: i["cites"] for n, i in enumerate(items, 1)}
 
 
+def speaker_names(db: Database, record_id: str, guesses: bool = True) -> dict[int, str]:
+    """What the writer calls each speaker who says something. A guessed role reads better than a number, as long
+    as it points to one person."""
+    speakers = db.all(
+        "SELECT idx, name, guess FROM speakers s WHERE record_id = ? AND EXISTS (SELECT 1 FROM utterances u"
+        " WHERE u.record_id = s.record_id AND u.speaker = s.idx AND u.hidden = 0) ORDER BY idx",
+        record_id,
+    )
+    same = Counter(s["name"] or s["guess"] for s in speakers)
+    return {s["idx"]: s["name"] or (s["guess"] if guesses and same[s["guess"]] == 1 else "") for s in speakers}
+
+
 def transcript_lines(store: Store, record_id: str, guesses: bool = True) -> tuple[list[Line], dict[int, int]]:
     """Numbered lines for the writer, and the utterance behind each number."""
-    speakers = store.db.all("SELECT * FROM speakers WHERE record_id = ?", record_id)
-    same = Counter(r["guess"] for r in speakers)
-    # A guessed role reads better than a number, as long as it points to one person.
-    names = {r["idx"]: r["name"] or (r["guess"] if guesses and same[r["guess"]] == 1 else "") for r in speakers}
+    names = speaker_names(store.db, record_id, guesses)
     rows = store.db.all("SELECT * FROM utterances WHERE record_id = ? AND hidden = 0 ORDER BY start_ms, id", record_id)
     flags = [
         r["at_ms"] for r in store.db.all("SELECT at_ms FROM notes WHERE record_id = ? AND kind = 'flag'", record_id)
@@ -498,13 +507,23 @@ class Workers:
             report((i + FEW) / len(rows))
 
     def _guess(self, rid: str, form: dict[str, Any], lines: list[Line]) -> None:
-        unnamed = self.store.db.all("SELECT idx FROM speakers WHERE record_id = ? AND name = ''", rid)
-        if not form["roles"] or not unnamed or not lines:
+        # Someone with a name can still be the answer, so everyone who speaks is listed.
+        names = speaker_names(self.store.db, rid, guesses=False)
+        if not form["roles"] or not lines or all(names.values()):
             return
-        labels = {f"화자 {r['idx'] + 1}": r["idx"] for r in unnamed}
-        guesses = guess_roles(self.writer, form["roles"], lines, list(labels))
-        for label, role in guesses.items():
-            self.store.db.run("UPDATE speakers SET guess = ? WHERE record_id = ? AND idx = ?", role, rid, labels[label])
+        called = {i: speaker_label(i, names) for i in names}
+        roles, speakers = (list(dict.fromkeys(some)) for some in (form["roles"], called.values()))
+        try:
+            guesses = guess_roles(self.writer, roles, lines, speakers)
+        except WriterError as e:  # only a suggestion, so the note goes on without it
+            log.warning("No guess at who is who: %s", e)
+            guesses = {}
+        with self.store.db.write() as con:
+            con.execute("UPDATE speakers SET guess = '' WHERE record_id = ?", (rid,))
+            con.executemany(
+                "UPDATE speakers SET guess = ? WHERE record_id = ? AND idx = ? AND name = ''",
+                [(guesses.get(called[i], ""), rid, i) for i in names if not names[i]],
+            )
 
     # ---- clean-up
 
