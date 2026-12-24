@@ -269,7 +269,7 @@ def system(_: Admin, svc: Svc) -> dict:
         "speakers": probe(lambda: make_diarizer(svc.cfg)),
         "writer": {"name": f"{svc.cfg.llm_model} ({svc.cfg.llm_url})", "error": svc.writer.ready()},
         "directory": svc.directory and {"name": svc.directory.name, "error": svc.directory.check()},
-        "queue": svc.db.value("SELECT count(*) FROM jobs"),
+        "queue": svc.db.value("SELECT count(*) FROM jobs WHERE tries >= 0"),
         "disk": {"free": disk.free, "total": disk.total, "audio": used},
         "records": svc.db.value("SELECT count(*) FROM records"),
         "version": __version__,

@@ -94,6 +94,7 @@ def test_headings_go_on_when_the_writer_is_back(boss, svc, record, monkeypatch):
             break
         time.sleep(0.02)
     assert svc.store.passages(rid) and asked.count("headings") == 2
+    assert svc.store.pending(rid) == []  # a page that waited for it would keep its user signed in
     svc.writer.down = False
     svc.workers.sweep()
     done(boss, rid)

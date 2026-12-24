@@ -246,7 +246,7 @@ class Workers:
     def _done_to(self, con: Any, job: dict[str, Any], end: int | None) -> None:
         """Where the job goes on from when it gives way or the server stops."""
         if end is not None:
-            con.execute("UPDATE jobs SET done_ms = ? WHERE id = ?", (end, job["id"]))
+            con.execute("UPDATE jobs SET done_ms = ?, tries = 1 WHERE id = ?", (end, job["id"]))
 
     def _failed(self, job: dict[str, Any], error: str) -> None:
         kind = job["kind"]
@@ -569,16 +569,13 @@ class Workers:
         }
         first = next((x.number for x in lines if start[ids[x.number]] >= begin), None)
         if first is None:  # the rest was hidden meanwhile
-            store.db.run("DELETE FROM passages WHERE record_id = ? AND start_ms >= ?", rid, begin)
             return True
         for found, last in find_passages(self.writer, lines, first):
             end = start[ids[last + 1]] if last < len(lines) else None
             with store.db.write() as con:
                 self._still(con, job)
-                con.execute(
-                    "DELETE FROM passages WHERE record_id = ? AND start_ms >= ? AND (? IS NULL OR start_ms < ?)",
-                    (rid, begin, end, end),
-                )
+                # All the rest, so that headings of an earlier text never stand beside new ones
+                con.execute("DELETE FROM passages WHERE record_id = ? AND start_ms >= ?", (rid, begin))
                 for p in found:
                     save_passage(con, rid, start[ids[p.first]], p, ids)
                 self._done_to(con, job, end)
