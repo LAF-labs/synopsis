@@ -1,7 +1,10 @@
 import asyncio
 import itertools
+import json
+import re
 import socket
 
+import httpx
 import numpy as np
 import pytest
 from synopsis import config, netguard
@@ -9,9 +12,19 @@ from synopsis.config import Config, local_time
 from synopsis.export import mask
 from synopsis.relay import open_way
 from synopsis.speech.asr import clean
-from synopsis.speech.diarize import FRAME_MS, join_alike, segments, speech_map
+from synopsis.speech.diarize import FRAME_MS, Pyannote, join_alike, segments, speech_map
 from synopsis.writer.llm import Writer, WriterError
-from synopsis.writer.notes import Line, _relevant, split, tidy
+from synopsis.writer.notes import (
+    CHANGED,
+    Item,
+    Line,
+    _as_it_happened,
+    _relevant,
+    _without_repeats,
+    split,
+    tidy,
+    write_note,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -162,3 +175,262 @@ def test_the_relay_opens_only_to_private_servers():
 
     assert asyncio.run(ask("127.0.0.1:{port}")) == b"hello hi"
     assert asyncio.run(ask("8.8.8.8:{port}")) == b""
+
+
+def writer_that(answers) -> Writer:
+    writer = Writer(Config(llm_url="http://127.0.0.1:8080/v1"))
+    writer._http = httpx.Client(transport=httpx.MockTransport(answers))
+    return writer
+
+
+def test_an_answer_is_taken_word_by_word():
+    def in_pieces(request):
+        asked = json.loads(request.content)
+        assert asked["stream"] is True and asked["reasoning_format"] == "none"
+        pieces = [
+            {"delta": {"role": "assistant", "content": None}},
+            *({"delta": {"content": c}} for c in '{"a": "예산"}'),
+        ]
+        lines = [": still here", *(f"data: {json.dumps({'choices': [p]})}" for p in pieces)]
+        lines += [f"data: {json.dumps({'choices': [], 'usage': {}})}", "data: [DONE]"]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text="\n\n".join(lines))
+
+    assert writer_that(in_pieces).ask("", "", {}) == {"a": "예산"}
+
+
+def test_signs_of_life_are_not_an_answer():
+    beats = httpx.Response(200, headers={"content-type": "text/event-stream"}, text=": still here\n\n" * 3)
+    writer = writer_that(lambda _: beats)
+    writer._cfg = Config(llm_url="http://127.0.0.1:8080/v1", llm_timeout=-1)
+    with pytest.raises(WriterError, match="답하지 않습니다"):
+        writer.ask("", "", {})
+
+
+def test_a_server_that_fails_halfway_says_so():
+    events = {"content-type": "text/event-stream"}
+    broken = httpx.Response(200, headers=events, text='data: {"error": {"code": 500}}\n\n')
+    with pytest.raises(WriterError, match="답하다가 오류"):
+        writer_that(lambda _: broken).ask("", "", {})
+    text = 'data: {"choices": [{"delta": {"content": "{}"}}]}\n\ndata: {"choices": null}\n\n'
+    assert writer_that(lambda _: httpx.Response(200, headers=events, text=text)).ask("", "", {}) == {}
+
+
+def test_an_odd_separator_within_an_answer():
+    line = json.dumps({"choices": [{"delta": {"content": '{"a": "b\u2028c"}'}}]}, ensure_ascii=False)
+    reply = httpx.Response(200, headers={"content-type": "text/event-stream"}, text=f"data: {line}\n\n")
+    assert writer_that(lambda _: reply).ask("", "", {}) == {"a": "b\u2028c"}
+
+
+def test_a_server_that_answers_all_at_once_will_do():
+    answer = {"choices": [{"message": {"content": '<think>{</think>{"a": 1}'}}]}
+    assert writer_that(lambda _: httpx.Response(200, json=answer)).ask("", "", {}) == {"a": 1}
+
+
+def test_a_silent_server_and_a_missing_one_are_told_apart():
+    def silent(request):
+        raise httpx.ReadTimeout("")
+
+    def missing(request):
+        raise httpx.ConnectError("")
+
+    with pytest.raises(WriterError, match="답하지 않습니다"):
+        writer_that(silent).ask("", "", {})
+    with pytest.raises(WriterError, match="연결할 수 없습니다"):
+        writer_that(missing).ask("", "", {})
+    with pytest.raises(WriterError, match="500"):
+        writer_that(lambda _: httpx.Response(500)).ask("", "", {})
+
+
+class PartByPart:
+    """A model that writes what it is told to for each part of a long talk."""
+
+    budget = 1500
+
+    def __init__(self, parts, judged):
+        self.parts, self.judged, self.asked = iter(parts), judged, []
+
+    def ask(self, system, prompt, schema):
+        fields = schema["properties"]
+        if "gist" in fields:
+            return {"gist": "요약", "title": "제목"}
+        if "decisions" in fields:
+            return {"decisions": [{"text": text, "cites": cites} for text, cites in next(self.parts)]}
+        self.asked.append(prompt)
+        rows = re.findall(r"앞: (.*)\n    뒤: (.*)", prompt)
+        return dict(zip(fields, (self.judged(a, b) for a, b in rows), strict=True))
+
+
+def long_note(parts, judged=lambda a, b: "다름", **more):
+    lines = [Line(n, "화자 1", "가" * 90) for n in range(1, 14 * len(parts) - 2 * (len(parts) - 1) - 4)]
+    writer = PartByPart(parts, judged)
+    note = write_note(writer, [{"key": "decisions", "title": "결정", "guide": "", "shape": "list"}], lines, **more)
+    return [(i.text, i.cites, CHANGED in i.flags) for i in note.items], writer
+
+
+def test_joining_the_parts_of_a_long_talk_loses_nothing():
+    parts = [[("벨트를 모두 바꾸기로 함", [2]), ("창고를 옮기기로 함", [3])], [("설명서에 그림을 넣기로 함", [20])]]
+    items, writer = long_note(parts)
+    assert [text for text, *_ in items] == [
+        "벨트를 모두 바꾸기로 함",
+        "창고를 옮기기로 함",
+        "설명서에 그림을 넣기로 함",
+    ]
+    assert not writer.asked  # nothing alike, so there is nothing to ask
+
+
+def test_what_the_parts_share_is_written_once():
+    parts = [[("벨트를 모두 바꾸기로 함", [14])], [("벨트를 전부 바꾸기로 함", [14, 15])]]
+    assert long_note(parts, lambda a, b: "같음")[0] == [("벨트를 전부 바꾸기로 함", [14, 15], False)]
+
+
+def test_a_line_that_the_model_got_stuck_on_is_written_once():
+    assert long_note([[("그림을 넣기로 함", [2]), ("그림을 넣기로 함", [3]), ("옮기기로 함", [3])], []])[0] == [
+        ("그림을 넣기로 함", [2, 3], False),
+        ("옮기기로 함", [3], False),
+    ]
+
+
+def test_a_corrected_date_is_not_taken_for_a_repeat():
+    parts = [[("출시일을 1월 12일로 정함", [14])], [("출시일을 1월 19일로 정함", [14, 20])]]
+    assert [text for text, *_ in long_note(parts)[0]] == ["출시일을 1월 12일로 정함", "출시일을 1월 19일로 정함"]
+
+
+def test_a_decision_that_was_taken_back_is_the_one_that_counts():
+    parts = [
+        [("출시일을 1월 12일로 정함", [2])],
+        [("출시일을 1월 19일로 정함", [16])],
+        [("출시일을 1월 12일로 정함", [30])],
+    ]
+    assert long_note(parts, lambda a, b: "바뀜")[0] == [
+        ("출시일을 1월 19일로 정함", [16], True),
+        ("출시일을 1월 12일로 정함", [2, 30], False),
+    ]
+
+
+def test_rows_with_other_facts_both_stay_whatever_the_model_says():
+    parts = [[("아침에 혈압약 5mg을 복용함", [2])], [("저녁에 혈압약 10mg을 복용함", [16])]]
+    items, writer = long_note(parts, lambda a, b: "같음")
+    assert writer.asked and len(items) == 2
+
+
+def test_who_and_when_are_facts_too():
+    friday = Item("tasks", "견적서 받기", [40], {"due": "금요일까지", "who": ""})
+    monday = Item("tasks", "견적서 받기", [40, 44], {"due": "월요일까지", "who": "김 대리"})
+    unsaid = Item("tasks", "견적서 받기", [44], {"due": "", "who": "김 대리"})
+    assert len(_without_repeats([(0, friday), (1, monday)])) == 2
+    [(_, item)] = _without_repeats([(0, friday), (1, unsaid)])
+    assert item.extra == {"due": "금요일까지", "who": "김 대리"} and item.cites == [40, 44]
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("견적서를 금요일까지 받기로 함", "견적서를 월요일까지 받기로 함"),
+        ("혈압약을 먹을 것", "혈압약을 먹지 말 것"),
+        ("약을 세 번 먹기로 함", "약을 두 번 먹기로 함"),
+        ("체험 기간을 3주로 함", "체험 기간을 3일로 함"),
+        ("A업체와 계약하기로 함", "B업체와 계약하기로 함"),
+    ],
+)
+def test_a_wrong_word_of_the_model_takes_no_fact_away(one, other):
+    assert len(long_note([[(one, [2])], [(other, [16])]], lambda a, b: "같음")[0]) == 2
+
+
+def test_a_change_in_what_everyone_talks_about_is_found():
+    first = [(f"출시일을 {n}월 12일로 정함", [2]) for n in range(1, 8)]
+    _, writer = long_note([first, [("출시일을 7월 19일로 정함", [16])]], lambda a, b: "다름")
+    assert writer.asked and "앞: 출시일을 7월 12일로 정함\n    뒤: 출시일을 7월 19일로 정함" in writer.asked[0]
+
+
+def test_a_task_without_a_date_joins_the_latest():
+    rows = [
+        (n, Item("tasks", "견적서 받기", [n * 10 + 1], {"due": due})) for n, due in enumerate(["금요일", "월요일", ""])
+    ]
+    assert [(i.extra["due"], i.cites) for _, i in _without_repeats(rows)] == [("금요일", [1]), ("월요일", [11, 21])]
+
+
+def test_the_note_stays_when_the_parts_cannot_be_compared():
+    def judged(a, b):
+        raise WriterError("안 됨")
+
+    parts = [[("벨트를 모두 바꾸기로 함", [2])], [("벨트를 전부 바꾸기로 함", [20])]]
+    assert len(long_note(parts, judged)[0]) == 2
+
+
+def test_a_timeline_is_in_the_order_things_happened():
+    class Orders:
+        budget = 1000
+
+        def __init__(self, order):
+            self.order = order
+
+        def ask(self, system, prompt, schema):
+            return {"order": self.order}
+
+    items = [Item("facts", "분쟁이 시작됨", [2], {"when": "2024년"}), Item("facts", "계약함", [20], {"when": "2021년"})]
+    assert _as_it_happened(Orders([1, 0]), "", items) == items[::-1]
+    assert _as_it_happened(Orders([1, 1]), "", items) == items  # never at the price of a row
+
+
+def test_the_same_words_in_every_part_are_written_once():
+    parts = [[("금연", [2 + 12 * n])] for n in range(4)]
+    assert long_note(parts)[0] == [("금연", [2, 14, 26, 38], False)]
+
+
+def test_a_mark_follows_a_row_that_went():
+    parts = [
+        [("1월 12일에 출시하기로 함", [2])],
+        [("1월 12일에 출시함", [16])],
+        [("출시를 1월 19일로 미루기로 함", [30])],
+    ]
+
+    def judged(a, b):
+        return "바뀜" if "19" in b and "하기로" in a else "다름" if "19" in b else "같음"
+
+    assert [(text, mark) for text, _, mark in long_note(parts, judged)[0]] == [
+        ("1월 12일에 출시함", True),
+        ("출시를 1월 19일로 미루기로 함", False),
+    ]
+    # In a checked note a later row was not said later
+    assert not any(mark for *_, mark in long_note(parts, judged, from_note=True)[0])
+
+
+def test_many_likenesses_are_asked_about_in_pieces(monkeypatch):
+    rows = [f"{w} 창고를 옮기기로 함" for w in ("평택점", "수원점", "대구점", "부산점", "광주점", "제주점")]
+    parts = [[(r, [2]) for r in rows], [(r.replace("창고", "가게"), [20]) for r in rows]]
+    items, writer = long_note(parts, lambda a, b: "다름")
+    assert len(items) == 12
+    assert len(writer.asked) == 1
+    monkeypatch.setattr(PartByPart, "budget", 120)
+    monkeypatch.setattr("synopsis.writer.notes.split", lambda lines, *_: [lines[:14], lines[11:]])
+    items, writer = long_note(parts, lambda a, b: "다름")
+    assert len(items) == 12
+    assert len(writer.asked) > 1 and max(len(a) for a in writer.asked) < 700
+
+
+def test_a_repeat_goes_and_a_change_stays_with_a_mark():
+    parts = [
+        [("1월 12일에 출시하기로 함", [2]), ("벨트를 모두 바꾸기로 함", [3])],
+        [("출시를 1월 19일로 미루기로 함", [20]), ("벨트를 전부 바꾸기로 함", [21])],
+    ]
+    assert long_note(parts, lambda a, b: "바뀜" if "출시" in a else "같음")[0] == [
+        ("1월 12일에 출시하기로 함", [2], True),
+        ("출시를 1월 19일로 미루기로 함", [20], False),
+        ("벨트를 전부 바꾸기로 함", [3, 21], False),
+    ]
+
+
+def test_speakers_are_told_apart_in_another_process(monkeypatch, tmp_path):
+    monkeypatch.setattr("synopsis.speech.diarize.model_path", lambda folder, name: folder / name)
+    child = tmp_path / "python"
+    monkeypatch.setattr("synopsis.speech.diarize.sys.executable", str(child))
+    diarizer, steps = Pyannote(Config(models_dir=tmp_path, threads=2)), []
+
+    child.write_text("#!/bin/sh\nwc -c > /dev/null\necho 0.5\necho '[[0, 900, 1]]'\n")
+    child.chmod(0o755)
+    assert diarizer.turns(np.zeros(500_000), 0, steps.append) == [(0, 900, 1)]
+    assert steps == [0.5]
+
+    child.write_text("#!/bin/sh\necho 0.5\nexit 1\n")
+    with pytest.raises(RuntimeError, match="화자를 구분하지 못했습니다"):
+        diarizer.turns(np.zeros(500_000), 0, steps.append)
