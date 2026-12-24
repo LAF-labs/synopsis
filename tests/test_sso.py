@@ -149,7 +149,7 @@ def test_one_strange_answer_does_not_hide_who_has_left(svc, app, boss, company, 
     monkeypatch.setattr(company, "still", strange)
     svc.workers.sweep()
     assert len(still) == 2 and user(kim) and user(lee) is None
-    assert "회사 계정이 없어지거나 막힘" in boss.get("/api/admin/audit").text
+    assert "회사 로그인 서버에서 로그인이 끝남" in boss.get("/api/admin/audit").text
 
 
 def test_signing_out_works_while_the_server_is_away(app, boss, company):
@@ -171,6 +171,40 @@ def test_a_day_later_everyone_signs_in_again(svc, app, boss, company, refresh):
     svc.db.run("UPDATE sessions SET created_at = ?", now() - 11 * 3600)
     svc.workers.sweep()
     assert user(kim) is None and user(boss)
+
+
+def test_nobody_is_signed_out_while_recording(svc, app, boss, company):
+    kim, _ = enter(app, company)
+    kim.post("/api/records", json={"template_id": "meeting", "consent": {"told": True}})
+    svc.db.run("UPDATE records SET status = 'recording'")
+    svc.db.run("UPDATE sessions SET created_at = ?", now() - 11 * 3600)
+    del company.people["01"]
+    svc.workers.sign_out_gone()
+    assert user(kim)
+    svc.db.run("UPDATE records SET status = 'ready'")
+    svc.workers.sign_out_gone()
+    assert user(kim) is None
+
+
+def test_two_people_shown_with_the_same_login(svc, app, boss, company):
+    company.people = {k: {"email": "ward3@corp.test"} for k in ("01", "02")}
+    one, two = enter(app, company)[0], enter(app, company, "02")[0]
+    assert user(one)["login"] == "ward3@corp.test" and user(two)["login"].startswith("ward3@corp.test~")
+    again = enter(app, company, "02")[0]
+    assert user(again) == user(two) and user(one)
+
+
+def test_signing_out_after_the_session_has_ended(svc, app, boss, company):
+    kim, _ = enter(app, company)
+    svc.db.run("DELETE FROM sessions")
+    assert urlsplit(kim.post("/api/logout").json()["next"]).path.endswith("/logout")
+
+
+def test_errors_from_anywhere_do_not_fill_the_access_log(app, boss, company):
+    for _ in range(12):
+        enter(app, company, error="made up")
+    rows = boss.get("/api/admin/audit", params={"action": "login_failed"}).json()["rows"]
+    assert len(rows) == 5 and "made up" not in str(rows)
 
 
 def test_turning_it_off_signs_everyone_out(svc, app, boss, company):

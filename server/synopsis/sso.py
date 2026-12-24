@@ -279,9 +279,11 @@ def sign_out_refused(db: Database, sso: Sso, hours: float) -> list[dict[str, Any
     """End the sessions of people the server no longer lets in. If it does not answer, nobody is signed out.
 
     All of these sessions end `hours` after they began, used or not: some servers go on giving tokens to a
-    person who may no longer come in, and some give nothing to ask with."""
+    person who may no longer come in, and some give nothing to ask with. Whoever is recording may finish first."""
+    recording = "SELECT owner_id FROM records WHERE status = 'recording'"
     db.run(
-        "DELETE FROM sessions WHERE created_at < ? AND user_id IN (SELECT id FROM users WHERE directory LIKE ?)",
+        "DELETE FROM sessions WHERE created_at < ? AND user_id IN (SELECT id FROM users WHERE directory LIKE ?)"
+        f" AND user_id NOT IN ({recording})",
         time.time() - hours * 3600,
         f"{KIND}%",
     )
@@ -297,8 +299,9 @@ def sign_out_refused(db: Database, sso: Sso, hours: float) -> list[dict[str, Any
         try:
             fresh = sso.still(kept, row["directory"])
         except Refused:
-            db.run("DELETE FROM sessions WHERE token = ?", row["token"])
-            gone.append(row)
+            if not db.value(f"SELECT 1 WHERE ? IN ({recording})", row["id"]):
+                db.run("DELETE FROM sessions WHERE token = ?", row["token"])
+                gone.append(row)
         except Away as e:
             log.error("Could not ask who has left the company: %s", e)
             break

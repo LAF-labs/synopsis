@@ -71,7 +71,7 @@ const REFUSED: Record<string, string> = {
 
 /** To the company's sign-in server. It brings people back to the first page, and `App` from there to where they were. */
 function leave(afresh: boolean) {
-  sessionStorage.setItem("synopsis.back", location.pathname);
+  sessionStorage.setItem("synopsis.back", location.pathname + location.search + location.hash);
   location.assign(`/api/company${afresh ? "?afresh=1" : ""}`);
 }
 

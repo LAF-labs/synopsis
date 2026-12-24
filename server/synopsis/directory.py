@@ -177,8 +177,10 @@ class Taken(RuntimeError):
     """An account of Synopsis itself already has this login."""
 
 
-def admit(db: Database, person: Person, typed: str) -> tuple[dict[str, Any] | None, bool]:
-    """The user for this person, and whether they are new here. No user when an administrator has shut them out."""
+def admit(db: Database, person: Person, typed: str, unique: bool = True) -> tuple[dict[str, Any] | None, bool]:
+    """The user for this person, and whether they are new here. No user when an administrator has shut them out.
+
+    `unique`: two people never have the same login over there at the same time."""
     login = person.login if LOGIN.fullmatch(person.login) else typed
     nobody_knows = hash_password(secrets.token_hex(32))
     with db.write() as con:
@@ -186,7 +188,9 @@ def admit(db: Database, person: Person, typed: str) -> tuple[dict[str, Any] | No
         other = db.one("SELECT * FROM users WHERE login = ? AND directory != ?", login, person.key)
         if other and not other["directory"]:
             raise Taken("같은 아이디를 쓰는 Synopsis 계정이 있습니다. 관리자에게 알려 주세요.")
-        if other:  # the login has gone to somebody else: the one before keeps the records, not the login
+        if other and not unique:  # so nobody has lost it: only what is shown here has to differ
+            login = user["login"] if user else f"{login[:30]}~{secrets.token_hex(3)}"
+        elif other:  # the login has gone to somebody else: the one before keeps the records, not the login
             old = f"{login[:30]}~{secrets.token_hex(3)}"
             con.execute("UPDATE users SET login = ? WHERE id = ?", (old, other["id"]))
             end_sessions(db, other["id"])

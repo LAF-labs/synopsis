@@ -144,14 +144,18 @@ def login(body: SignIn, request: Request, response: Response, svc: Svc, log: Log
 
 
 @router.post("/logout")
-def logout(request: Request, response: Response, user: SignedIn, svc: Svc, log: Log) -> dict:
-    token = request.cookies[auth.COOKIE]
+def logout(request: Request, response: Response, svc: Svc, log: Log) -> dict:
+    """Also without a session: it may have ended here, but not at the company's sign-in server."""
+    token = request.cookies.get(auth.COOKIE, "")
+    user = auth.session_user(svc.db, token, svc.cfg.session_hours)
     kept = auth.session_pass(svc.db, token)
     auth.end_session(svc.db, token)
-    log(user, "logout")
+    if user:
+        log(user, "logout")
     response.delete_cookie(auth.COOKIE, path="/")
-    out = svc.sso.way_out(kept, _here(request, svc) + "/") if svc.sso and kept else None
-    return {"ok": True, "next": out, "still_in": bool(kept and not out)}  # still in at the company's server
+    there = svc.sso is not None and (bool(kept) or not user)
+    out = svc.sso.way_out(kept, _here(request, svc) + "/") if there else None
+    return {"ok": True, "next": out, "still_in": there and not out}  # still in at the company's server
 
 
 # ---- the company's sign-in server
@@ -204,11 +208,14 @@ def company_back(request: Request, svc: Svc, log: Log, code: str = "", state: st
     if not secret or not hmac.compare_digest(state.encode(), sso.derived(secret, "state").encode()):
         return _refused("again")  # another browser, another site, or too late
     if error or not code:
-        log(None, "login_failed", detail=f"회사 계정: {error[:40]}")
+        key = f"company:{request.client.host if request.client else ''}"
+        if not svc.brake.wait(key):  # anyone can come here with an error, as often as they like
+            log(None, "login_failed", detail="회사 로그인 서버에서 거절하거나 취소함")
+        svc.brake.failed(key)
         return _refused("no" if error == "access_denied" else "again")
     try:
         person, kept = svc.sso.sign_in(code, secret, _back(request, svc))
-        user, new = directory.admit(svc.db, person, person.login)
+        user, new = directory.admit(svc.db, person, person.login, unique=False)
     except sso.Refused:
         return _refused("again")
     except directory.Taken:

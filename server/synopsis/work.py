@@ -704,10 +704,11 @@ class Workers:
                     f" (SELECT id FROM users WHERE directory != '' AND directory {kind} '{KIND}%')"
                 )
         try:
-            gone = sign_out_gone(db, self.directory) if self.directory else []
-            gone += sign_out_refused(db, self.sso, self.store.cfg.session_hours) if self.sso else []
-            for user in gone:
+            for user in sign_out_gone(db, self.directory) if self.directory else []:
                 audit.log(db, user, "logout", detail="회사 계정이 없어지거나 막힘")
+            for user in sign_out_refused(db, self.sso, self.store.cfg.session_hours) if self.sso else []:
+                # The server does not say which: blocked, signed out over there, or away for too long
+                audit.log(db, user, "logout", detail="회사 로그인 서버에서 로그인이 끝남")
         except (RuntimeError, OSError) as e:
             log.error("Could not ask who has left the company: %s", e)
 
