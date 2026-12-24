@@ -120,6 +120,7 @@ class Workers:
         self._stop = threading.Event()
         self._turns: dict[str, dict[str, int]] = {name: {} for name in self.KINDS}  # who had a turn, and when
         self._now: dict[str, int] = {}  # the job in hand
+        self._begun: dict[int, tuple[list[Line], list[list[Passage]]]] = {}  # headings that gave way halfway
 
     def start(self) -> None:
         for name in self.KINDS:
@@ -231,6 +232,15 @@ class Workers:
             "translation": self.translation,
             "passages": self.passages,
         }[job["kind"]](record, job)
+
+    def _gives_way(self, job: dict[str, Any]) -> bool:
+        """Headings and translations of a long talk take long, and people wait for their notes."""
+        kinds = self.KINDS["writing"]
+        first = kinds[: kinds.index(job["kind"])]
+        marks = ",".join("?" * len(first))
+        return self._stop.is_set() or bool(
+            self.store.db.value(f"SELECT 1 FROM jobs WHERE kind IN ({marks}) LIMIT 1", *first)
+        )
 
     def _failed(self, job: dict[str, Any], error: str) -> None:
         kind = job["kind"]
@@ -543,28 +553,38 @@ class Workers:
             ],
         )
 
-    def passages(self, record: dict[str, Any], job: dict[str, Any]) -> None:
+    def passages(self, record: dict[str, Any], job: dict[str, Any]) -> bool | None:
         store, rid = self.store, record["id"]
         lines, ids = transcript_lines(store, rid)
         if len(lines) < 6:
-            return
+            return None
+        there = {j["id"] for j in store.db.all("SELECT id FROM jobs")}
+        self._begun = {n: begun for n, begun in self._begun.items() if n in there}
+        before, found = self._begun.pop(job["id"], (lines, []))
+        if before != lines:  # corrected meanwhile
+            found = []
+        for some in find_passages(self.writer, lines, len(found)):
+            found.append(some)
+            if self._gives_way(job):
+                self._begun[job["id"]] = (lines, found)
+                return False
         start = {
             r["id"]: r["start_ms"] for r in store.db.all("SELECT id, start_ms FROM utterances WHERE record_id = ?", rid)
         }
-        found = find_passages(self.writer, lines)
         with store.db.write() as con:
             self._still(con, job)
             con.execute("DELETE FROM passages WHERE record_id = ?", (rid,))
-            for p in found:
+            for p in itertools.chain(*found):
                 save_passage(con, rid, start[ids[p.first]], p, ids)
+        return None
 
-    def translation(self, record: dict[str, Any], job: dict[str, Any]) -> None:
-        self._translate(record, job)
+    def translation(self, record: dict[str, Any], job: dict[str, Any]) -> bool:
+        return self._translate(record, job)
 
     def _translate(
         self, record: dict[str, Any], job: dict[str, Any], report: Callable[[float], None] = lambda _: None
-    ) -> None:
-        """Every line that has no translation yet."""
+    ) -> bool:
+        """Every line that has no translation yet. False: something else goes first."""
         db = self.store.db
         rows = db.all(
             "SELECT * FROM utterances WHERE record_id = ? AND translated = '' ORDER BY start_ms", record["id"]
@@ -577,6 +597,9 @@ class Workers:
                 for n, text in done.items():
                     con.execute("UPDATE utterances SET translated = ? WHERE id = ? AND text = ?", (text, n, some[n]))
             report((i + FEW) / len(rows))
+            if job["kind"] == "translation" and self._gives_way(job):
+                return False
+        return True
 
     def _guess(self, rid: str, form: dict[str, Any], lines: list[Line]) -> None:
         # Someone with a name can still be the answer, so everyone who speaks is listed.

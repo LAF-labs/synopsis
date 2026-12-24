@@ -4,6 +4,8 @@ import struct
 import time
 
 from conftest import settle, start, tone, wav
+from synopsis.work import transcript_lines
+from synopsis.writer.notes import split
 
 
 def done(client, rid: str) -> dict:
@@ -29,6 +31,60 @@ def test_headings_cover_the_talk_in_order(boss, record):
     assert (first["title"], second["title"]) == ("출시일", "문서 맡기")
     assert first["start_ms"] == 0 and second["start_ms"] == record["utterances"][3]["start_ms"]
     assert first["points"][0]["cites"] == [record["utterances"][2]["id"]]
+
+
+def between(svc, monkeypatch, kind: str, then) -> list[str]:
+    """Calls `then` during the first question of this kind. The list tells what was asked, in order."""
+    asked, ask = [], svc.writer.ask
+
+    def watch(system, prompt, schema):
+        fields = schema["properties"]
+        what = "headings" if "passages" in fields else "translation" if all(k.isdigit() for k in fields) else "note"
+        asked.append(what)
+        if asked.count(kind) == 1 and what == kind:
+            then()
+        return ask(system, prompt, schema)
+
+    monkeypatch.setattr(svc.writer, "ask", watch)
+    return asked
+
+
+def test_headings_give_way_to_a_note_and_go_on_after_it(boss, svc, record, monkeypatch):
+    rid = done(boss, record["id"])["id"]
+    monkeypatch.setattr(svc.writer, "budget", 60)  # several parts
+    asked = between(svc, monkeypatch, "headings", lambda: boss.post(f"/api/records/{rid}/write", json={}))
+    svc.workers.add(rid, "passages")
+    after = done(boss, rid)
+    parts = len(split(transcript_lines(svc.store, rid)[0], 60, overlap=0))
+    assert parts > 2 and asked[:2] == ["headings", "note"]
+    assert asked[-(parts - 1) :] == ["headings"] * (parts - 1) and asked.count("headings") == parts
+    assert len(after["passages"]) >= parts and not svc.workers._begun
+
+
+def test_headings_start_over_when_a_line_was_corrected_meanwhile(boss, svc, record, monkeypatch):
+    rid = done(boss, record["id"])["id"]
+    monkeypatch.setattr(svc.writer, "budget", 60)
+
+    def correct():
+        boss.patch(f"/api/records/{rid}/utterances/{record['utterances'][0]['id']}", json={"text": "고친 말"})
+        boss.post(f"/api/records/{rid}/write", json={})
+
+    asked = between(svc, monkeypatch, "headings", correct)
+    svc.workers.add(rid, "passages")
+    done(boss, rid)
+    assert asked.count("headings") == 1 + len(split(transcript_lines(svc.store, rid)[0], 60, overlap=0))
+
+
+def test_a_translation_gives_way_too(boss, svc, monkeypatch):
+    record = upload(boss, other_language="en")
+    rid = record["id"]
+    svc.db.run("UPDATE utterances SET translated = '' WHERE record_id = ?", rid)
+    monkeypatch.setattr("synopsis.work.FEW", 2)
+    sheet = {"template_id": "meeting"}
+    asked = between(svc, monkeypatch, "translation", lambda: boss.post(f"/api/records/{rid}/sheets", json=sheet))
+    svc.workers.add(rid, "translation")
+    assert all(u["translated"] for u in done(boss, rid)["utterances"])
+    assert asked[:2] == ["translation", "note"] and asked[-1] == "translation"
 
 
 def test_a_talk_in_two_languages(boss, svc):

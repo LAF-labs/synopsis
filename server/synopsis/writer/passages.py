@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -57,10 +57,8 @@ def _points(raw: dict[str, Any], lines: Sequence[Line]) -> list[Item]:
     return points
 
 
-def find_passages(
-    writer: Writer, lines: Sequence[Line], progress: Callable[[float], None] = lambda _: None
-) -> list[Passage]:
-    """Cut a finished talk where the subject changes."""
+def find_passages(writer: Writer, lines: Sequence[Line], done: int = 0) -> Iterator[list[Passage]]:
+    """Cut a finished talk where the subject changes, part by part. `done`: parts that are not needed again."""
     passages: dict[str, Any] = {"type": "array", "items": _PASSAGE}
     schema = {
         "type": "object",
@@ -68,9 +66,7 @@ def find_passages(
         "required": ["passages"],
         "properties": {"passages": passages},
     }
-    parts = split(lines, min(PART, writer.budget), overlap=0)
-    found: list[Passage] = []
-    for i, part in enumerate(parts):
+    for part in split(lines, min(PART, writer.budget), overlap=0)[done:]:
         # Told how many, small models neither stop after the first nor put a heading over every line.
         some = min(6, max(1, round(len(part) / 6)))
         passages |= {"minItems": (some + 1) // 2, "maxItems": some}
@@ -87,9 +83,7 @@ def find_passages(
         mine = sorted({p.first: p for p in reversed(mine)}.values(), key=lambda p: p.first)
         if mine:
             mine[0].first = numbers[0]  # nothing is left without a heading
-        found += mine
-        progress((i + 1) / len(parts))
-    return found
+        yield mine
 
 
 def next_passage(writer: Writer, lines: Sequence[Line], before: str) -> tuple[bool, Passage] | None:
