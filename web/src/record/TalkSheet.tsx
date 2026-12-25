@@ -4,7 +4,7 @@ import { clock, josa, speakerColor, speakerName } from "../format";
 import { Dialog } from "../parts/Dialog";
 import { Icon } from "../parts/Icon";
 import { Menu } from "../parts/Menu";
-import { PassageHead, type Reading, ReadingChoice, byPassage } from "../parts/Passage";
+import { PassageHead, type Reading, ReadingChoice } from "../parts/Passage";
 import { MarginNote } from "../pages/Recording";
 import type { RecordData, Speaker, Utterance } from "../types";
 
@@ -40,7 +40,6 @@ export function TalkSheet({ record, locked, lit, playing, reading, onReading, on
         }),
     [record.passages, record.utterances, record.notes, reading],
   );
-  const parts = useMemo(() => byPassage(rows), [rows]);
   const guessed = locked ? [] : record.speakers.filter((s) => s.guess && !s.name);
   const base = `/records/${record.id}`;
   const accept = () =>
@@ -63,35 +62,32 @@ export function TalkSheet({ record, locked, lit, playing, reading, onReading, on
         </div>
       )}
       {record.passages.length > 0 && <ReadingChoice reading={reading} set={onReading} />}
-      {parts.map((part) => (
-        <section key={part[0] && "p" in part[0] ? part[0].p.id : 0}>
-          {part.map((r) =>
-            "p" in r ? (
-              <PassageHead key={`p${r.p.id}`} passage={r.p} onPick={onPick} />
-            ) : "u" in r ? (
-              <Line
-                key={`u${r.u.id}`}
-                base={base}
-                u={r.u}
-                same={r.same}
-                speakers={record.speakers}
-                locked={locked}
-                lit={lit.has(r.u.id)}
-                cited={cited.has(r.u.id)}
-                playing={playing === r.u.id}
-                sound={record.audio === "kept"}
-                handlers={handlers}
-              />
-            ) : (
-              <MarginNote
-                key={`n${r.n.id}`}
-                note={r.n}
-                onDelete={locked ? undefined : () => act(api.delete(`${base}/notes/${r.n.id}`))}
-              />
-            ),
-          )}
-        </section>
-      ))}
+      {/* One flat list: a line keeps its half-written words when the passages come in or change */}
+      {rows.map((r) =>
+        "p" in r ? (
+          <PassageHead key={`p${r.p.id}`} passage={r.p} onPick={onPick} />
+        ) : "u" in r ? (
+          <Line
+            key={`u${r.u.id}`}
+            base={base}
+            u={r.u}
+            same={r.same}
+            speakers={record.speakers}
+            locked={locked}
+            lit={lit.has(r.u.id)}
+            cited={cited.has(r.u.id)}
+            playing={playing === r.u.id}
+            sound={record.audio === "kept"}
+            handlers={handlers}
+          />
+        ) : (
+          <MarginNote
+            key={`n${r.n.id}`}
+            note={r.n}
+            onDelete={locked ? undefined : () => act(api.delete(`${base}/notes/${r.n.id}`))}
+          />
+        ),
+      )}
       {naming !== null && <NameDialog key={naming} {...{ record, act }} index={naming} onClose={() => setNaming(null)} />}
     </>
   );

@@ -315,6 +315,40 @@ test("headings, an outline and a second paper from one talk @phone", async ({ pa
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
+test("half-written words outlive new headings, and the note prints from any side", async ({ page }) => {
+  await signIn(page);
+  let headings = false;
+  await page.route(/\/api\/records\/\w+$/, async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const answer = await route.fetch();
+    const record = await answer.json();
+    await route.fulfill({ response: answer, json: headings ? record : { ...record, passages: [] } });
+  });
+  await page.locator("a.entry", { hasText: "진료" }).first().click();
+  const line = page.locator(".line").last();
+  await line.hover();
+  await line.getByRole("button", { name: "고치기" }).click();
+  await page.getByLabel("받아쓴 말").fill("쓰다 만 말");
+  headings = true;
+  await page.locator(".item input[type=checkbox]").first().click(); // reads the record again
+  await expect(page.locator(".passage-title").first()).toBeVisible();
+  await expect(page.getByLabel("받아쓴 말")).toHaveValue("쓰다 만 말");
+
+  await page.getByRole("button", { name: "더 보기" }).click();
+  await expect(page.locator(".menu")).toBeVisible();
+  await page.setViewportSize({ width: 1300, height: 800 });
+  await expect(page.locator(".menu")).toHaveCount(0); // or it would hang where its button was
+
+  const id = await page.locator(".line").first().getAttribute("id");
+  await page.goto(`${page.url()}#${id}`);
+  await page.reload(); // opened at the words, as from a search
+  await expect(page.locator(".line.lit")).toHaveCount(1);
+  await page.emulateMedia({ media: "print" });
+  await page.setViewportSize({ width: 794, height: 1123 });
+  await expect(page.locator(".item").first()).toBeVisible();
+  await expect(page.locator(".line").first()).toBeHidden();
+});
+
 test("a paper tells beforehand what the talk is about @phone", async ({ page }) => {
   await signIn(page);
   await prepare(page, "회의");

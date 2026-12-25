@@ -94,18 +94,20 @@ export function People({ path }: { path: string }) {
   const change = (p: Person, to: string) =>
     api.put(path, { user_id: p.id, access: to }).then(() => {
       setAccess((old) => ({ ...old, [p.id]: to }));
-      say(to === "none" ? `${p.name}님과 공유를 끝냈습니다` : `${p.name}님과 공유했습니다`);
+      say(to === "none" ? `${called(p)}님과 공유를 끝냈습니다` : `${called(p)}님과 공유했습니다`);
     }, fail);
+  // Two people of one name are told apart by what they sign in with.
+  const called = (p: Person) => (people?.some((o) => o.id !== p.id && o.name === p.name) ? `${p.name} (${p.login})` : p.name);
   return (
     <>
       {people?.length === 0 && <p>다른 사용자가 없습니다</p>}
       <ul>
         {people?.map((p) => (
           <li key={p.id} className="person">
-            <span>{p.name}</span>
+            <span>{called(p)}</span>
             <select
               className="btn"
-              aria-label={`${p.name} 권한`}
+              aria-label={`${called(p)} 권한`}
               value={access[p.id] ?? "none"}
               onChange={(e) => change(p, e.target.value)}
             >

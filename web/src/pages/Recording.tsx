@@ -298,7 +298,9 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
               })}
             </section>
           ))}
-          {going && (voice.on || voice.waiting > 0 || !rows.length) && <p className="state busy dim">{voice.on || voice.waiting ? "받아쓰는 중" : "듣는 중"}</p>}
+          {going && (voice.waiting > 0 || (state === "on" && (voice.on || !rows.length))) && (
+            <p className="state busy dim">{voice.on || voice.waiting ? "받아쓰는 중" : "듣는 중"}</p>
+          )}
         </div>
 
         <aside className="note">

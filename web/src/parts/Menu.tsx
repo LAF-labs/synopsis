@@ -28,11 +28,12 @@ export function Menu({ label, name, className = "btn icon", children }: Props) {
     const away = (e: Event) => !box.current?.contains(e.target as Node) && setOpen(false);
     document.addEventListener("pointerdown", away);
     document.addEventListener("scroll", away, true);
-    window.addEventListener("resize", away);
+    const close = () => setOpen(false);
+    window.addEventListener("resize", close);
     return () => {
       document.removeEventListener("pointerdown", away);
       document.removeEventListener("scroll", away, true);
-      window.removeEventListener("resize", away);
+      window.removeEventListener("resize", close);
     };
   }, [open]);
   const keys = (e: React.KeyboardEvent) => {

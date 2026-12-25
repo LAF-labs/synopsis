@@ -146,7 +146,7 @@ export function Finder({ onClose }: { onClose: () => void }) {
                         id={`way${i}`}
                         role="option"
                         aria-selected={i === now}
-                        onPointerMove={() => i !== now && setAt(i)}
+                        onPointerMove={(e) => i !== now && (e.movementX || e.movementY) && setAt(i)} // moved itself, not the list under it
                         onClick={() => take(w)}
                       >
                         <Icon name={w.icon} />
