@@ -349,7 +349,7 @@ def audio(record_id: str, request: Request, user: Me, svc: Svc, log: Log) -> Res
 @router.delete("/{record_id}/audio")
 def delete_audio(record_id: str, user: Me, svc: Svc, log: Log) -> dict:
     _settled(svc.store.access(record_id, user, "own"))
-    svc.store.drop_audio(record_id)
+    svc.workers.drop_audio(record_id)
     log(user, "audio_delete", record_id)
     return {"ok": True}
 

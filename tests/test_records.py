@@ -286,6 +286,22 @@ def test_without_its_sound_a_failed_new_part_is_gone_and_the_rest_is_whole(boss,
     assert after["duration_ms"] == pytest.approx(record["duration_ms"], abs=200)
 
 
+def test_a_failed_new_part_is_not_as_old_as_its_record(svc, boss, record, monkeypatch):
+    rid = record["id"]
+    with monkeypatch.context() as broken:
+        broken.setattr("synopsis.work.make_diarizer", lambda cfg: 1 / 0)
+        go_on(boss, rid, tone(6).tobytes())
+    svc.db.run("DELETE FROM items WHERE record_id = ?", rid)  # and its note had failed before
+    svc.store.save_settings({"audio_days": 30, "record_days": 0})
+    svc.db.run("UPDATE records SET created_at = created_at - 60 * 86400")
+    svc.workers.sweep()
+    assert boss.get(f"/api/records/{rid}").json()["audio"] == "kept"
+    svc.db.run("UPDATE records SET updated_at = updated_at - 31 * 86400")
+    svc.workers.sweep()
+    after = settle(boss, rid)
+    assert (after["status"], after["audio"]) == ("ready", "deleted") and after["items"]
+
+
 def test_asking_to_go_on_twice_does_not_stop_the_recording(app, boss, record):
     rid, told = record["id"], {"consent": {"told": True}}
     assert boss.post(f"/api/records/{rid}/continue", json=told).status_code == 200
@@ -298,6 +314,7 @@ def test_asking_to_go_on_twice_does_not_stop_the_recording(app, boss, record):
 def test_headings_of_a_new_part_do_not_grow_into_the_old_one(svc, boss, record, monkeypatch):
     rid = record["id"]
     svc.store.touch(rid, joined_ms=15_000)
+    svc.db.run("UPDATE passages SET points = '[]' WHERE record_id = ?", rid)  # nothing says how far they went
     before = svc.store.passages(rid)
     assert before
     asked = []
@@ -311,7 +328,6 @@ def test_headings_of_a_new_part_do_not_grow_into_the_old_one(svc, boss, record, 
             "새로 한 말 " * 30,
         )
     companion = Companion(svc.store, svc.workers.writer, {"id": rid, "other_language": ""}, lambda _: None)
-    companion._summed = 15_000
     assert companion._passage()
     assert asked == [""] and svc.store.passages(rid) == before
 

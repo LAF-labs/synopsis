@@ -85,7 +85,8 @@ _NATIVE_RUN = re.compile(
 _PORTION = r"(?:알|정(?!도)|포|캡슐|봉지|봉|병|잔|컵|스푼|숟가락|숟갈|개|시간|달|년)"
 _HALF = re.compile(rf"(?<![가-힣])반(?=\s?{_PORTION}(?:{_AFTER})*(?:{_STOP}))")
 _AND_HALF = re.compile(
-    rf"(?<![가-힣\d.])(\d+|[일이삼사오육칠팔구십백]+|{'|'.join(sorted(_NATIVE, key=len, reverse=True))})"
+    rf"(?<![가-힣\d.,])(\d[\d,]*|[일이삼사오육칠팔구십백](?:\s?[일이삼사오육칠팔구십백])*|(?:(?:열|스물|서른|마흔|쉰|예순|일흔|여든|아흔)\s?)?"
+    rf"(?:{'|'.join(sorted(_NATIVE, key=len, reverse=True))}))"
     rf"(\s?{_PORTION})\s?반(?=(?:씩|정도|쯤|동안|이|을|은|에|만|\s)*(?:{_STOP}|\s))"
 )
 
@@ -96,7 +97,11 @@ def _halves(text: str) -> tuple[str, set[float]]:
 
     def write(match: re.Match[str]) -> str:
         said = match[1]
-        value = float(said) if said.isdigit() else _native_value(said) or _sino_value(said)
+        value = (
+            float(said.replace(",", ""))
+            if said[0].isdigit()
+            else _native_value(said) or _sino_value(said.replace(" ", ""))
+        )
         if value is None:
             return match[0]
         found.add(value + 0.5)

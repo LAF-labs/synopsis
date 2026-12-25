@@ -397,6 +397,13 @@ class Workers:
             self.add(rid, "sheet", sheet)
         self.add(rid, "passages")
 
+    def drop_audio(self, record_id: str) -> None:
+        """Delete the sound. If a new part goes with it, what gave way to that part is written after all."""
+        if self.store.drop_audio(record_id):
+            if not self.store.db.value("SELECT 1 FROM items WHERE record_id = ? AND sheet = 0", record_id):
+                self.add(record_id, "note")
+            self.add(record_id, "passages")
+
     def _save_sound(self, record: dict[str, Any], samples: np.ndarray, joined: int) -> None:
         """The mp3 for listening. After `joined` the new sound is put behind the old, which is not encoded again."""
         store, rid = self.store, record["id"]
@@ -667,6 +674,8 @@ class Workers:
             max((old(k) for k in ("record_days", "audio_days") if days[k]), default=0),
         ):
             self.add(r["id"], "speech")  # left open: the new part is written down first
+        # A new part that could not be written down came in just now, however old the rest is
+        since = f"iif(joined_ms > 0, max({since}, updated_at), {since})"
         if days["record_days"]:
             for r in db.all(f"SELECT id FROM records WHERE {since} < ? AND {idle}", old("record_days")):
                 self._clean(r["id"], "record_delete", "기록 보관 기간 지남")
@@ -712,7 +721,7 @@ class Workers:
 
     def _clean(self, record_id: str, action: str, why: str) -> None:
         try:
-            (self.store.destroy if action == "record_delete" else self.store.drop_audio)(record_id)
+            (self.store.destroy if action == "record_delete" else self.drop_audio)(record_id)
             audit.log(self.store.db, None, action, record_id, why)
         except Exception:  # one stubborn record must not keep the others
             log.exception("Could not clean up record %s", record_id)

@@ -507,7 +507,8 @@ class Store:
         self._path(rid, "live.new").rename(self._path(rid, "live"))
         return joined_ms
 
-    def drop_audio(self, record_id: str) -> None:
+    def drop_audio(self, record_id: str) -> bool:
+        """True when a new part that was never written down went with it."""
         for name in ("live", "live.new", "upload", "play", "play.new"):
             self.drop_file(record_id, name)
         joined = self.db.value("SELECT joined_ms FROM records WHERE id = ?", record_id)
@@ -516,6 +517,7 @@ class Store:
             if joined:  # the new part is gone with its sound, and what was there before is whole
                 self.forget_from(con, record_id, joined)
                 self.touch(record_id, status=READY, step="", error="", duration_ms=joined)
+        return bool(joined)
 
     @staticmethod
     def forget_from(con: Any, record_id: str, start_ms: int) -> None:
