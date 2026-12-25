@@ -2,18 +2,17 @@ import { type FormEvent, type ReactNode, useEffect, useId, useRef } from "react"
 
 interface Props {
   title: string;
-  children: ReactNode;
+  children?: ReactNode;
   onClose: () => void;
   onSubmit?: () => void;
   submit?: string;
   busy?: boolean;
   danger?: boolean;
   cancel?: string;
-  low?: boolean; // rises from the bottom, near the thumb
 }
 
 /** The browser's own dialog: it keeps the focus inside and closes with Escape. */
-export function Dialog({ title, children, onClose, onSubmit, submit, busy, danger, cancel, low }: Props) {
+export function Dialog({ title, children, onClose, onSubmit, submit, busy, danger, cancel }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const id = useId();
   useEffect(() => {
@@ -28,7 +27,7 @@ export function Dialog({ title, children, onClose, onSubmit, submit, busy, dange
   return (
     <dialog
       ref={ref}
-      className={danger ? "danger" : low ? "low" : undefined}
+      className="dialog"
       aria-labelledby={id}
       onCancel={(e) => {
         e.preventDefault();
@@ -37,18 +36,16 @@ export function Dialog({ title, children, onClose, onSubmit, submit, busy, dange
     >
       <form onSubmit={send}>
         <h2 id={id}>{title}</h2>
-        <div className="body">
-          {children}
-          <div className="actions">
-            <button type="button" className="btn plain" onClick={onClose}>
-              {cancel ?? (onSubmit ? "취소" : "닫기")}
+        {children && <div className="form">{children}</div>}
+        <div className="ends">
+          <button type="button" className="btn" onClick={onClose}>
+            {cancel ?? (onSubmit ? "취소" : "닫기")}
+          </button>
+          {onSubmit && (
+            <button className={danger ? "btn main-action risky" : "btn main-action"} disabled={busy}>
+              {submit}
             </button>
-            {onSubmit && (
-              <button className={danger ? "btn stop" : "btn"} disabled={busy}>
-                {submit}
-              </button>
-            )}
-          </div>
+          )}
         </div>
       </form>
     </dialog>

@@ -1,16 +1,16 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useHere } from "../App";
 import { api } from "../api";
-import { clock, day } from "../format";
+import { clock, heading } from "../format";
 import { go } from "../router";
 import type { Entry } from "../types";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 import { useShelf } from "./Shell";
 import { fail } from "./toast";
 
 interface Way {
   key: string;
-  icon: Parameters<typeof Icon>[0]["name"];
+  icon: IconName;
   name: ReactNode;
   more?: ReactNode;
   href: string;
@@ -54,19 +54,19 @@ export function Finder({ onClose }: { onClose: () => void }) {
     ["/words", "낱말", "word"],
     ["/trash", "휴지통", "trash"],
     ...(user.role === "admin" ? [["/admin", "관리", "tune"]] : []),
-  ].map(([href, name, icon]) => ({ key: href!, href: href!, name, icon: icon as Way["icon"] }));
-  const begin: Way[] = forms.map((f) => ({ key: `new${f.id}`, icon: "mic", href: `/new/${f.id}`, name: `새 기록: ${f.name}` }));
+  ].map(([href, name, icon]) => ({ key: href!, href: href!, name, icon: icon as IconName }));
+  const begin: Way[] = forms.map((f) => ({ key: `new${f.id}`, icon: "new", href: `/new/${f.id}`, name: `새 기록: ${f.name}` }));
   const records: Way[] = (found?.list ?? []).slice(0, q ? 20 : 6).map((r) => ({
     key: r.id,
     icon: "list",
     href: r.hit ? `/record/${r.id}#u${r.hit.id}` : `/record/${r.id}`,
     name: <Marked text={r.title} query={found?.query ?? ""} />,
     more: r.hit ? (
-      <span className="said">
+      <>
         <span className="num">{clock(r.hit.start_ms)}</span> <Marked text={r.hit.text} query={found?.query ?? ""} />
-      </span>
+      </>
     ) : (
-      `${day(r.recorded_at)}, ${r.form}`
+      heading(r.recorded_at)
     ),
   }));
   const groups: [string, Way[]][] = q
@@ -76,10 +76,7 @@ export function Finder({ onClose }: { onClose: () => void }) {
         ["바로 가기", [...begin, ...pages].filter((w) => has(String(w.name)))],
         ["묻기", q.length > 1 ? [{ key: "ask", icon: "ask", href: `/ask?q=${encodeURIComponent(q)}`, name: `‘${q}’ 기록에 묻기` }] : []],
       ]
-    : [
-        ["새 기록", begin],
-        ["최근 기록", records],
-      ];
+    : [["최근 기록", records]];
   const all = groups.flatMap(([, ways]) => ways);
   const now = Math.min(at, all.length - 1);
   const take = (w?: Way) => {
@@ -105,7 +102,7 @@ export function Finder({ onClose }: { onClose: () => void }) {
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       <div className="inside">
-        <div className="line-in">
+        <div className="bar">
           <Icon name="search" />
           <input
             type="search"
@@ -115,7 +112,7 @@ export function Finder({ onClose }: { onClose: () => void }) {
             aria-controls="ways"
             aria-activedescendant={all.length ? `way${now}` : undefined}
             aria-label="찾을 말"
-            placeholder="제목, 정리, 오간 말"
+            placeholder="찾기"
             maxLength={100}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -130,8 +127,8 @@ export function Finder({ onClose }: { onClose: () => void }) {
               e.preventDefault();
             }}
           />
-          <button type="button" className="btn bare small" onClick={onClose}>
-            닫기
+          <button type="button" className="btn icon" aria-label="닫기" onClick={onClose}>
+            <Icon name="close" />
           </button>
         </div>
         <div id="ways" role="listbox" aria-label="찾은 것" className="ways">
@@ -139,7 +136,7 @@ export function Finder({ onClose }: { onClose: () => void }) {
             ([name, ways]) =>
               ways.length > 0 && (
                 <div key={name} role="group" aria-label={name}>
-                  <h3>{name}</h3>
+                  <h3 className="small dim">{name}</h3>
                   {ways.map((w) => {
                     n++;
                     const i = n;
@@ -153,18 +150,15 @@ export function Finder({ onClose }: { onClose: () => void }) {
                         onClick={() => take(w)}
                       >
                         <Icon name={w.icon} />
-                        <p>
-                          <strong>{w.name}</strong>
-                          {w.more && <small>{w.more}</small>}
-                        </p>
-                        {i === now && <Icon name="enter" size={16} />}
+                        <span>{w.name}</span>
+                        {w.more && <span className="small dim">{w.more}</span>}
                       </div>
                     );
                   })}
                 </div>
               ),
           )}
-          {q && found?.query === q && !records.length && <p className="quiet none">‘{q}’ 말이 나오는 기록이 없습니다.</p>}
+          {q && found?.query === q && !records.length && <p className="none dim">기록 없음</p>}
         </div>
       </div>
     </dialog>

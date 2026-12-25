@@ -2,7 +2,6 @@ import { type ReactNode, createContext, useCallback, useContext, useEffect, useS
 import { api } from "./api";
 import { AdminPage } from "./pages/Admin";
 import { AskPage } from "./pages/Ask";
-import { DesignPage } from "./pages/Design";
 import { FormsPage } from "./pages/Forms";
 import { HomePage } from "./pages/Home";
 import { PreparePage } from "./pages/Prepare";
@@ -48,12 +47,11 @@ export function App() {
   }, [start]);
 
   let page: ReactNode = null;
-  if (path === "/design") page = <DesignPage />;
-  else if (problem && !start)
+  if (problem && !start)
     page = (
-      <main className="center stack">
+      <main className="door empty">
         <p>{problem}</p>
-        <button type="button" className="btn" onClick={refresh}>
+        <button type="button" className="btn main-action" onClick={refresh}>
           다시 연결
         </button>
       </main>

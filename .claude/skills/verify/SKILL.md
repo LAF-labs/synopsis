@@ -38,4 +38,4 @@ cd web && npm run build && npm test               # 가짜 모델 서버를 켜�
 
 ## 눈으로 볼 것
 
-1440px와 390px, 밝은 화면과 어두운 화면, 글자 ‘아주 크게’에서 목록, 녹음, 기록 화면을 캡처해 직접 본다. 볼 만한 기록이 든 서버는 `npm run build` 뒤 `SYNOPSIS_WEB_DIR=web/dist .venv/bin/python tests/serve_demo.py 8901`로 켠다(아이디 `demo`, 비밀번호는 파일 첫머리). `/design`에서 부품을 한꺼번에 볼 수 있다.
+1440px와 390px, 밝은 화면과 어두운 화면, 글자 ‘아주 크게’에서 목록, 녹음, 기록 화면을 캡처해 직접 본다. 볼 만한 기록이 든 서버는 `npm run build` 뒤 `SYNOPSIS_WEB_DIR=web/dist .venv/bin/python tests/serve_demo.py 8901`로 켠다(아이디 `demo`, 비밀번호는 파일 첫머리). 글자 크기와 단추 수는 `npm test`가 재지만, 정돈되어 보이는지는 캡처를 봐야 안다.

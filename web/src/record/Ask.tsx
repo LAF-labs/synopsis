@@ -1,5 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { Icon } from "../parts/Icon";
+import { Question } from "../pages/Ask";
 import type { Answer } from "../types";
 
 const IDEAS: Record<string, string[]> = {
@@ -11,9 +12,7 @@ const IDEAS: Record<string, string[]> = {
 export const ideas = (form: string) => IDEAS[form] ?? ["가장 중요한 이야기는?", "하기로 약속한 일은?", "걱정하거나 바라는 것은?"];
 
 /** Questions about one talk. The answers use only what was said, and show where. */
-export function AskBox({ title, about, ideas = [], answers, onAsk, onPick, onDelete }: {
-  title: string;
-  about?: string;
+export function AskBox({ ideas = [], answers, onAsk, onPick, onDelete }: {
   ideas?: string[];
   answers: Answer[];
   onAsk: (question: string) => Promise<boolean>;
@@ -22,7 +21,7 @@ export function AskBox({ title, about, ideas = [], answers, onAsk, onPick, onDel
 }) {
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState("");
-  const end = useRef<HTMLFormElement>(null);
+  const end = useRef<HTMLDivElement>(null);
   const ask = async (q: string) => {
     if (q.length < 2 || busy) return;
     setBusy(q);
@@ -40,26 +39,23 @@ export function AskBox({ title, about, ideas = [], answers, onAsk, onPick, onDel
     if (many > before.current) end.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     before.current = many;
   }, [many]);
-  const left = ideas.filter((i) => i !== busy && !answers.some((a) => a.question === i));
   return (
-    <section className="ask" aria-labelledby="ask">
-      <h2 id="ask">{title}</h2>
-      {about && <p className="quiet small">{about}</p>}
+    <section className="ask" aria-label="묻기">
       {answers.map((q) => (
         <article key={q.id} className="answer">
-          <header className="row" style={{ justifyContent: "space-between", flexWrap: "nowrap" }}>
-            <strong>{q.question}</strong>
+          <div className="said">
+            {q.question}
             {onDelete && (
-              <button type="button" className="btn bare small" aria-label="질문 지우기" onClick={() => onDelete(q.id)}>
-                <Icon name="close" size={16} />
+              <button type="button" aria-label="질문 지우기" onClick={() => onDelete(q.id)}>
+                <Icon name="close" />
               </button>
             )}
-          </header>
-          {!q.answer.length && <p>이 대화에서는 나오지 않은 이야기입니다.</p>}
+          </div>
+          {!q.answer.length && <p>이 대화에 나오지 않은 이야기입니다</p>}
           {q.answer.map((a) => (
-            <div key={a.text} className="item free">
-              <button type="button" className="text" title="근거가 된 말 보기" onClick={() => onPick(a.cites)}>
-                <span>{a.text}</span>
+            <div key={a.text}>
+              <button type="button" className="text" onClick={() => onPick(a.cites)}>
+                {a.text}
               </button>
               {a.flags.map((f) => (
                 <p key={f} className="doubt">
@@ -71,33 +67,23 @@ export function AskBox({ title, about, ideas = [], answers, onAsk, onPick, onDel
         </article>
       ))}
       {busy && (
-        <p className="answer" role="status">
-          <strong>{busy}</strong>
-          <span className="quiet thinking">원문을 읽는 중</span>
-        </p>
-      )}
-      {left.length > 0 && !busy && (
-        <div className="ideas">
-          {left.map((i) => (
-            <button key={i} type="button" className="chip" onClick={() => ask(i)}>
-              {i}
-            </button>
-          ))}
+        <div className="answer" role="status">
+          <p className="said">{busy}</p>
+          <p className="state busy dim">원문을 읽는 중</p>
         </div>
       )}
-      <form ref={end} onSubmit={send}>
-        <input
-          className="input"
-          aria-label="질문"
-          placeholder="궁금한 것을 적어 주세요"
-          maxLength={500}
-          value={question}
-          onChange={(e) => setQuestion(e.target.value)}
-        />
-        <button className="btn" disabled={!!busy || question.trim().length < 2}>
-          묻기
-        </button>
-      </form>
+      <div ref={end} className="composer">
+        {!answers.length && !busy && (
+          <div className="ideas">
+            {ideas.map((i) => (
+              <button key={i} type="button" onClick={() => ask(i)}>
+                {i}
+              </button>
+            ))}
+          </div>
+        )}
+        <Question value={question} set={setQuestion} onSend={send} busy={!!busy} />
+      </div>
     </section>
   );
 }

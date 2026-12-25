@@ -1,27 +1,25 @@
-import { type ReactNode, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useHere } from "../App";
 import { api } from "../api";
 import { ChangePassword } from "../pages/SignIn";
 import { FolderForm } from "../pages/folders";
 import { Link, go } from "../router";
 import type { Entry, Folder, Form } from "../types";
-import { Dialog } from "./Dialog";
 import { Finder } from "./Finder";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 import { Look } from "./Look";
 import { Menu } from "./Menu";
 import { Shortcuts } from "./Shortcuts";
 import { letter } from "./letter";
 import { fail, say } from "./toast";
-import { useWide } from "./useWide";
 
-type Window = "" | "find" | "keys" | "look" | "password" | "folder" | "start" | "more";
+type Window = "" | "find" | "keys" | "look" | "password" | "folder";
 
 interface Shelf {
   folders: Folder[] | null;
   forms: Form[];
   reload: () => void;
-  open: (window: Window) => void;
+  setSide: (open: boolean) => void;
   setAlone: (alone: boolean) => void;
   lists: Map<string, Entry[]>; // what was last shown, so that going back does not start from an empty page
 }
@@ -49,27 +47,26 @@ export function Shell({ at, within, children }: { at: string; within: string; ch
   const [folders, setFolders] = useState<Folder[] | null>(null);
   const [forms, setForms] = useState<Form[]>([]);
   const [open, setOpen] = useState<Window>("");
+  const [side, setSide] = useState(false); // the drawer of a phone
   const [alone, setAlone] = useState(false);
   const lists = useRef(new Map<string, Entry[]>());
-  const [slim, setSlim] = useState(() => localStorage.getItem("synopsis.rail") ?? "");
-  const roomy = useWide(1280);
-  const narrow = slim ? slim === "slim" : !roomy;
 
   const reload = useCallback(() => {
     api.get<Folder[]>("/folders").then(setFolders, fail);
     api.get<Form[]>("/templates").then(setForms, fail);
   }, []);
   useEffect(reload, [reload, at]);
+  useEffect(() => setSide(false), [at, within]);
 
   useEffect(() => {
     if (alone) return;
     const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSide(false);
+      if (document.querySelector("dialog[open], [aria-modal]")) return; // it would hide what is being written there
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && letter(e) === "k") {
-        // Over another window it would hide what is being written there.
-        if (document.querySelector("dialog[open], [aria-modal]")) return;
         e.preventDefault();
         setOpen("find");
-      } else if (e.key === "?" && !typing(e) && !document.querySelector("dialog[open], [aria-modal]")) {
+      } else if (e.key === "?" && !typing(e)) {
         e.preventDefault();
         setOpen("keys");
       }
@@ -85,169 +82,81 @@ export function Shell({ at, within, children }: { at: string; within: string; ch
       if (next) location.replace(next); // out of the company's sign-in server too
       if (still_in) say("회사 로그인 서버에서는 로그아웃하지 못했습니다. 함께 쓰는 PC이면 브라우저를 모두 닫아 주세요");
     }, fail);
-  const shelf = useMemo(() => ({ folders, forms, reload, open: setOpen, setAlone, lists: lists.current }), [folders, forms, reload]);
+  const shelf = useMemo(() => ({ folders, forms, reload, setSide, setAlone, lists: lists.current }), [folders, forms, reload]);
   const close = () => setOpen("");
-  const home = ["", "record", "new"].includes(at);
-  const link = (href: string, name: string, icon: Parameters<typeof Icon>[0]["name"], on: boolean) => (
-    <Link href={href} aria-current={on ? "page" : undefined} title={narrow ? name : undefined}>
+  const link = (href: string, name: string, icon: IconName, on: boolean) => (
+    <Link href={href} aria-current={on ? "page" : undefined}>
       <Icon name={icon} />
       <span>{name}</span>
     </Link>
   );
-  const others = (
-    <>
-      {link("/forms", "양식", "form", at === "forms")}
-      {link("/words", "낱말", "word", at === "words")}
-      {user.role === "admin" && link("/admin", "관리", "tune", at === "admin")}
-      {link("/trash", "휴지통", "trash", at === "trash")}
-    </>
-  );
-  const own = (
-    <>
-      <button type="button" onClick={() => setOpen("look")}>
-        글자 크기와 화면색
-      </button>
-      <button type="button" className="only-keys" onClick={() => setOpen("keys")}>
-        자판으로 쓰기
-      </button>
-      {!user.company && (
-        <button type="button" onClick={() => setOpen("password")}>
-          비밀번호 바꾸기
-        </button>
-      )}
-      <hr />
-      <button type="button" onClick={leave}>
-        로그아웃
-      </button>
-    </>
-  );
-  const starts = forms.map((f) => (
-    <Link key={f.id} href={`/new/${f.id}${at === "folder" ? `?folder=${within}` : ""}`}>
-      <strong>{f.name}</strong>
-      <small>{f.about}</small>
-    </Link>
-  ));
   return (
     <Around.Provider value={shelf}>
-      <div className="shell" data-slim={narrow || undefined} data-at={at || "home"} data-alone={alone || undefined}>
-        {!alone && (<header className="rail">
-          <div className="crown">
-            <Link href="/" className="logo" aria-label="Synopsis 첫 화면">
-              <img src="/icon.svg" alt="" />
-              <span>Synopsis</span>
+      <div className="app" data-side={side ? "open" : undefined} data-alone={alone || undefined} onClick={(e) => e.target === e.currentTarget && setSide(false)}>
+        {!alone && (
+          <header className="side" onClick={(e) => (e.target as HTMLElement).closest("a, .find") && setSide(false)}>
+            <Link href="/" className="side-name">
+              Synopsis
             </Link>
-            <button
-              type="button"
-              className="fold"
-              aria-label={narrow ? "메뉴 펴기" : "메뉴 접기"}
-              title={narrow ? "메뉴 펴기" : "메뉴 접기"}
-              onClick={() => {
-                const to = narrow ? "wide" : "slim";
-                localStorage.setItem("synopsis.rail", to);
-                setSlim(to);
-              }}
-            >
-              <Icon name="rail" />
-            </button>
-          </div>
-          <Menu
-            left
-            className="btn start"
-            name="새 기록"
-            label={
-              <>
-                <Icon name="mic" />
-                <span>새 기록</span>
-              </>
-            }
-          >
-            <div className="starting">{starts}</div>
-          </Menu>
-          <button type="button" className="seek" aria-label="찾기" onClick={() => setOpen("find")}>
-            <Icon name="search" />
-            <span>찾기</span>
-            <kbd>{/Mac|iP/.test(navigator.platform) ? "⌘K" : "Ctrl K"}</kbd>
-          </button>
-          <nav aria-label="주 메뉴">
-            {link("/", "모든 기록", "list", home)}
-            {link("/ask", "기록에 묻기", "ask", at === "ask")}
-          </nav>
-          <nav aria-label="폴더" className="drawers">
-            <div className="over">
-              <h2>폴더</h2>
-              <button type="button" aria-label="새 폴더" title="새 폴더" onClick={() => setOpen("folder")}>
-                <Icon name="plus" size={18} />
+            <nav className="nav" aria-label="주 메뉴">
+              <button type="button" className="find" onClick={() => setOpen("find")}>
+                <Icon name="search" />
+                <span>찾기</span>
               </button>
+              {link("/", "모든 기록", "list", ["", "record", "new"].includes(at))}
+              {link("/ask", "기록에 묻기", "ask", at === "ask")}
+              {link("/forms", "양식", "form", at === "forms")}
+              {link("/words", "낱말", "word", at === "words")}
+            </nav>
+            <nav className="nav" aria-label="폴더">
+              <div className="over">
+                <h2 className="small dim">폴더</h2>
+                <button type="button" aria-label="새 폴더" onClick={() => setOpen("folder")}>
+                  <Icon name="plus" />
+                </button>
+              </div>
+              {folders?.map((f) => (
+                <Fragment key={f.id}>{link(`/folder/${f.id}`, f.name, "folder", at === "folder" && within === f.id)}</Fragment>
+              ))}
+            </nav>
+            <div className="nav side-end">
+              <Menu
+                className=""
+                name={`${user.name} 메뉴`}
+                label={
+                  <>
+                    <Icon name="person" />
+                    <span>{user.name}</span>
+                  </>
+                }
+              >
+                {user.role === "admin" && <Link href="/admin">관리</Link>}
+                <Link href="/trash">휴지통</Link>
+                <button type="button" onClick={() => setOpen("look")}>
+                  화면 설정
+                </button>
+                <button type="button" className="only-keys" onClick={() => setOpen("keys")}>
+                  단축키
+                </button>
+                {!user.company && (
+                  <button type="button" onClick={() => setOpen("password")}>
+                    비밀번호 바꾸기
+                  </button>
+                )}
+                <button type="button" onClick={leave}>
+                  로그아웃
+                </button>
+              </Menu>
             </div>
-            {folders?.map((f) => (
-              <Link key={f.id} href={`/folder/${f.id}`} title={f.name} aria-current={at === "folder" && within === f.id ? "page" : undefined}>
-                <Icon name="folder" />
-                <span>{f.name}</span>
-                <small className="num">{f.records}</small>
-              </Link>
-            ))}
-            {folders?.length === 0 && <p className="quiet small">사건, 환자, 일감별로 기록을 모아 둘 수 있습니다.</p>}
-          </nav>
-          <nav aria-label="그 밖의 메뉴">{others}</nav>
-          <Menu
-            left
-            up
-            className="me"
-            name={`${user.name} 메뉴`}
-            label={
-              <>
-                <Icon name="person" />
-                <span>{user.name}</span>
-              </>
-            }
-          >
-            {own}
-          </Menu>
-        </header>)}
-        <div className="page">{children}</div>
-        {!alone && (<nav className="thumb" aria-label="아래 메뉴">
-          {link("/", "기록", "list", home || at === "folder")}
-          <button type="button" onClick={() => setOpen("find")}>
-            <Icon name="search" />
-            <span>찾기</span>
-          </button>
-          <button type="button" className="go" onClick={() => setOpen("start")}>
-            <i>
-              <Icon name="mic" size={24} />
-            </i>
-            <span>새 기록</span>
-          </button>
-          {link("/ask", "묻기", "ask", at === "ask")}
-          <button
-            type="button"
-            aria-current={["forms", "words", "admin", "trash"].includes(at) ? "page" : undefined}
-            onClick={() => setOpen("more")}
-          >
-            <Icon name="more" />
-            <span>메뉴</span>
-          </button>
-        </nav>)}
+          </header>
+        )}
+        {children}
       </div>
       {open === "find" && <Finder onClose={close} />}
       {open === "keys" && <Shortcuts onClose={close} />}
       {open === "look" && <Look onClose={close} />}
       {open === "password" && <ChangePassword onDone={close} />}
       {open === "folder" && <FolderForm onDone={reload} onClose={close} />}
-      {open === "start" && (
-        <Dialog title="어떤 대화인가요?" low onClose={close}>
-          <div className="starting" onClick={close}>
-            {starts}
-          </div>
-        </Dialog>
-      )}
-      {open === "more" && (
-        <Dialog title={user.name} low onClose={close}>
-          <nav className="more" aria-label="그 밖의 메뉴" onClick={(e) => (e.target as HTMLElement).closest("a") && close()}>
-            {others}
-          </nav>
-          <div className="more">{own}</div>
-        </Dialog>
-      )}
     </Around.Provider>
   );
 }

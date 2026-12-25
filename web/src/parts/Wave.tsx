@@ -50,7 +50,7 @@ export function Wave({ on, ref }: { on: boolean; ref?: Ref<WaveHandle> }) {
       }
       const css = getComputedStyle(box);
       const colour = css.color;
-      const highlight = css.getPropertyValue("--mark");
+      const highlight = css.getPropertyValue("--lit");
       pen.setTransform(scale, 0, 0, scale, 0, 0);
       pen.clearRect(0, 0, width, height);
       const all = bars.current;

@@ -1,24 +1,39 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 interface Props {
   label: ReactNode;
   name?: string;
   className?: string;
-  left?: boolean;
-  up?: boolean;
   children: ReactNode;
 }
 
 /** A button that opens a short list. Closes on a choice, on Escape and on a click elsewhere. */
-export function Menu({ label, name, className = "btn plain small", left, up, children }: Props) {
+export function Menu({ label, name, className = "btn icon", children }: Props) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  // Placed on the window, so that no panel that scrolls cuts it off
+  useLayoutEffect(() => {
+    if (!open || !list.current || !button.current) return;
+    const from = button.current.getBoundingClientRect();
+    const { offsetWidth: width, offsetHeight: height } = list.current;
+    const left = from.left + width > innerWidth - 8 ? from.right - width : from.left;
+    const top = from.bottom + height > innerHeight - 8 ? from.top - height : from.bottom;
+    list.current.style.left = `${Math.max(8, left)}px`;
+    list.current.style.top = `${Math.max(8, top)}px`;
+  }, [open]);
   useEffect(() => {
     if (!open) return;
-    const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const away = (e: Event) => !box.current?.contains(e.target as Node) && setOpen(false);
     document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
+    document.addEventListener("scroll", away, true);
+    window.addEventListener("resize", away);
+    return () => {
+      document.removeEventListener("pointerdown", away);
+      document.removeEventListener("scroll", away, true);
+      window.removeEventListener("resize", away);
+    };
   }, [open]);
   const keys = (e: React.KeyboardEvent) => {
     if (!open) return;
@@ -28,25 +43,18 @@ export function Menu({ label, name, className = "btn plain small", left, up, chi
     }
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      const all = [...(box.current?.querySelectorAll<HTMLElement>(".list button, .list a") ?? [])];
+      const all = [...(list.current?.querySelectorAll<HTMLElement>("button, a") ?? [])];
       const at = all.indexOf(document.activeElement as HTMLElement);
       all[(at + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
     }
   };
   return (
-    <div className={`menu${left ? " left" : ""}${up ? " up" : ""}`} ref={box} onKeyDown={keys}>
-      <button
-        ref={button}
-        type="button"
-        className={className}
-        aria-label={name}
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-      >
+    <div className="holds" ref={box} onKeyDown={keys}>
+      <button ref={button} type="button" className={className} aria-label={name} aria-expanded={open} onClick={() => setOpen(!open)}>
         {label}
       </button>
       {open && (
-        <div className="list" onClick={(e) => (e.target as HTMLElement).closest("button, a") && setOpen(false)}>
+        <div ref={list} className="menu" onClick={(e) => (e.target as HTMLElement).closest("button, a") && setOpen(false)}>
           {children}
         </div>
       )}

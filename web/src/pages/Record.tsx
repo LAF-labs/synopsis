@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useHere } from "../App";
 import { ApiError, api } from "../api";
 import { clock, length, moment, speakerColor, speakerName } from "../format";
+import { Bar } from "../parts/Bar";
 import { Dialog } from "../parts/Dialog";
 import { Icon } from "../parts/Icon";
 import { Menu } from "../parts/Menu";
@@ -42,12 +43,10 @@ export function RecordPage({ id }: { id: string }) {
   return (
     <>
       {problem && !record ? (
-        <main className="wrap slim">
+        <main className="main">
+          <Bar title="" back="/" />
           <div className="empty">
             <p>{problem}</p>
-            <Link href="/" className="btn">
-              기록으로 돌아가기
-            </Link>
           </div>
         </main>
       ) : !record ? (
@@ -64,10 +63,11 @@ export function RecordPage({ id }: { id: string }) {
 /** The page in outline while it is fetched, so that nothing jumps when it arrives. */
 function Opening() {
   return (
-    <main className="record" aria-busy="true">
-      <div className="blank" aria-hidden="true">
-        {[30, 100, 62, 48, 55, 40, 58].map((w, i) => (
-          <i key={i} style={{ width: `${w}%`, height: i === 1 ? "9rem" : undefined }} />
+    <main className="main" aria-busy="true">
+      <Bar title="" back="/" />
+      <div className="read" aria-hidden="true">
+        {[30, 90, 62, 48].map((w) => (
+          <div key={w} className="bone" style={{ width: `${w}%` }} />
         ))}
       </div>
     </main>
@@ -76,11 +76,11 @@ function Opening() {
 
 const STEPS = [
   ["decode", "소리 고르기"],
-  ["speakers", "누가 말했는지 나누기"],
+  ["speakers", "화자 나누기"],
   ["words", "받아쓰기"],
-  ["save", "음성을 잠가서 저장하기"],
-  ["translate", "번역하기"],
-  ["note", "양식에 맞춰 정리하기"],
+  ["save", "음성 저장"],
+  ["translate", "번역"],
+  ["note", "정리"],
 ] as const;
 
 interface Progress {
@@ -97,12 +97,10 @@ function Along({ record, now }: { record: RecordData; now: Progress | null }) {
   if (record.status !== "working") return null;
   const name = STEPS.find(([key]) => key === step)?.[1];
   return (
-    <div className="along" role="status">
-      <div className="run" aria-hidden="true" />
-      <p>
-        <strong>{name ?? (ahead > 0 ? `앞에 ${ahead}개가 있습니다` : "곧 이어서 합니다")}</strong>
-        {name && progress > 0 && <span className="num"> {Math.round(progress * 100)}%</span>}
-        <span className="quiet"> 이 창을 닫아도 계속됩니다.</span>
+    <div className="notice" role="status">
+      <p className="state busy">
+        {name ?? (ahead > 0 ? `앞에 ${ahead}개` : "곧 시작")}
+        {name && progress > 0 && <span className="num dim">{Math.round(progress * 100)}%</span>}
       </p>
     </div>
   );
@@ -141,63 +139,54 @@ function Working({ record, load }: { record: RecordData; load: () => void }) {
       () => (load(), true),
       (e) => (fail(e), false),
     );
-  const back = (
-    <Link href="/" className="btn plain">
-      기록 목록으로
-    </Link>
+  const page = (body: ReactNode, actions?: ReactNode) => (
+    <main className="main">
+      <Bar title={record.title} back="/">
+        {actions}
+      </Bar>
+      {body}
+    </main>
   );
   if (record.status === "failed")
-    return (
-      <main className="working">
-        <h1>받아쓰지 못했습니다</h1>
-        <p>{record.error}</p>
-        {own && (
-          <div className="row">
-            {record.audio !== "deleted" && (
-              <button type="button" className="btn" onClick={() => setAgain(true)}>
-                다시 받아쓰기
-              </button>
-            )}
-            <button type="button" className="btn plain" onClick={trash}>
-              휴지통에 넣기
-            </button>
-          </div>
+    return page(
+      <div className="empty">
+        <p className="state fail">받아쓰지 못했습니다. {record.error}</p>
+        {own && record.audio !== "deleted" && (
+          <button type="button" className="btn main-action" onClick={() => setAgain(true)}>
+            다시 받아쓰기
+          </button>
         )}
-        {back}
         {again && <AgainDialog record={record} act={act} onClose={() => setAgain(false)} />}
-      </main>
+      </div>,
+      own && (
+        <Menu label={<Icon name="more" />} name="더 보기">
+          <button type="button" className="danger" onClick={trash}>
+            휴지통에 넣기
+          </button>
+        </Menu>
+      ),
     );
   if (record.status !== "working")
-    return (
-      <main className="working">
-        <h1>{record.title}</h1>
-        <p>{record.owner_name}님이 녹음하고 있습니다. 끝나면 여기에 나옵니다.</p>
-        {back}
-      </main>
+    return page(
+      <div className="empty">
+        <p className="state busy">{record.owner_name}님이 녹음 중</p>
+      </div>,
     );
   const steps = STEPS.filter(([key]) => key !== "translate" || record.other_language);
   const at = steps.findIndex(([key]) => key === now.step);
-  return (
-    <main className="working" aria-live="polite">
-      <h1>{record.title}</h1>
-      <p>
-        {now.step === "queued"
-          ? now.ahead > 0
-            ? `앞에 ${now.ahead}개가 있습니다. 차례가 되면 저절로 시작합니다.`
-            : "곧 시작합니다."
-          : `${length(record.duration_ms)} 분량을 처리하고 있습니다. 이 창을 닫아도 계속됩니다.`}
-      </p>
-      <ol>
+  return page(
+    <div className="empty" aria-live="polite">
+      <ol className="steps">
         {steps.map(([key, name], i) => (
-          <li key={key} data-now={i === at || undefined} data-done={i < at || undefined}>
-            <span>{i < at && <Icon name="check" size={18} />}</span>
+          <li key={key} className={i === at ? "state busy" : "dim"}>
+            {i < at && <Icon name="check" />}
             {name}
-            <span className="num">{i === at && now.progress > 0 && `${Math.round(now.progress * 100)}%`}</span>
+            <span className="num dim">{i === at && now.progress > 0 && `${Math.round(now.progress * 100)}%`}</span>
           </li>
         ))}
       </ol>
-      {back}
-    </main>
+      {now.step === "queued" && now.ahead > 0 && <p className="dim">앞에 {now.ahead}개</p>}
+    </div>,
   );
 }
 
@@ -279,7 +268,7 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
   /** From a written line to the words behind it. The sound waits there, but does not start by itself. */
   const pick = (cites: number[], item?: number) => {
     if ((item !== undefined && litItems.has(item)) || !cites.length) {
-      if (!cites.length && words) say("근거가 되는 말이 없는 줄입니다");
+      if (!cites.length && words) say("근거가 되는 말이 없습니다");
       setLit(new Set());
       setLitItems(new Set());
       setSlip(false);
@@ -366,127 +355,78 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
     </button>
   );
   const close = () => setOpen("");
-  return (
-    <main className="record">
-      <div className="head">
-        <Link href="/" className="btn bare small back" aria-label="기록 목록으로">
-          <Icon name="back" />
-        </Link>
-        <div className="titlebox">
-          <Title key={record.title} title={record.title} locked={locked} onSave={(title) => act(api.patch(base, { title }))} />
-          <p className="quiet small">
-            {[record.form.name, moment(record.recorded_at), length(record.duration_ms), record.owner_name !== user.name && `${record.owner_name}의 기록`]
-              .filter(Boolean)
-              .join(", ")}
-            {record.folders.map((f) => (
-              <Link key={f.id} href={`/folder/${f.id}`} className="tag">
-                {f.name}
-              </Link>
-            ))}
-          </p>
-        </div>
-        <div className="row actions">
-          {own && (
-            <button type="button" className="btn plain small roomy" onClick={() => setOpen("share")}>
-              공유
-            </button>
-          )}
-          <button type="button" className="btn small" disabled={record.status === "working"} onClick={() => setOpen("export")}>
-            내보내기
-          </button>
-          <Menu label={<Icon name="more" />} name="더 보기">
-            {own && !wide && menu("공유", "share")}
-            {own && record.status === "ready" && record.audio === "kept" && menu("이어서 녹음하기", "continue")}
-            {own && menu("폴더에 넣기", "folder")}
-            {!locked && menu("낱말 한꺼번에 바꾸기", "replace")}
-            {!locked && !record.joined_ms && menu("다시 정리하거나 양식 바꾸기", "rewrite")}
-            {own && !locked && !record.joined_ms && record.audio === "kept" && menu("다시 받아쓰기", "again")}
-            <button type="button" onClick={() => window.print()}>
-              인쇄
-            </button>
-            {own && !locked && (
-              <>
-                <hr />
-                {record.audio === "kept" && menu("음성만 지우기", "audio")}
-                <button
-                  type="button"
-                  className="danger"
-                  onClick={() =>
-                    api.delete(base).then(() => {
-                      go("/");
-                      say("휴지통에 넣었습니다", () => {
-                        void api.post(`${base}/restore`).then(() => go(`/record/${record.id}`), fail);
-                      });
-                    }, fail)
-                  }
-                >
-                  휴지통에 넣기
-                </button>
-              </>
-            )}
-          </Menu>
-        </div>
-      </div>
-      <div className="notices">
-        <Along record={record} now={now} />
-        {(record.status === "recording" || record.status === "paused") && (
-          <div className="notice">
-            <p>{record.owner_name}님이 이어서 녹음하고 있습니다. 끝나면 여기에 더해집니다.</p>
-          </div>
-        )}
-        {record.status === "failed" && (
-          <div className="notice bad">
-            <p>{record.joined_ms ? "이어서 녹음한 부분을 받아쓰지 못했습니다." : "다시 받아쓰지 못했습니다."} {record.error}</p>
-            {own && record.audio === "kept" && (
-              <button type="button" className="btn small" onClick={() => (record.joined_ms ? act(api.post(`${base}/transcribe`, {})) : setOpen("again"))}>
-                다시 시도
-              </button>
-            )}
-          </div>
-        )}
-        {record.error && record.status === "ready" && (
-          <div className="notice bad">
-            <p>정리를 만들지 못했습니다. {record.error}</p>
-            {!locked && (
-              <button type="button" className="btn small" onClick={() => act(api.post(`${base}/write`, {}))}>
-                다시 정리
-              </button>
-            )}
-          </div>
-        )}
-        {!!record.stale && !record.error && record.status === "ready" && (
-          <div className="notice">
-            <p>원문을 고쳤습니다. 아래 정리는 고치기 전 원문으로 쓴 것입니다.</p>
-            {!locked && (
-              <button type="button" className="btn plain small" onClick={() => setOpen("rewrite")}>
-                다시 정리
-              </button>
-            )}
-          </div>
-        )}
-        {!!record.noisy && record.status === "ready" && (
-          <div className="notice">
-            <p>
-              말소리가 주변 소리에 묻혀 잘못 받아쓴 말이 많을 수 있습니다.{" "}
-              {words && record.audio === "kept" ? "중요한 줄은 눌러서 소리로 확인해 주세요." : "중요한 내용은 함께 있던 사람에게 확인해 주세요."}
-            </p>
-          </div>
-        )}
-      </div>
-      {words && (
-        <Player
-          record={record}
-          lit={lit}
-          audio={audio}
-          position={position}
-          onSeek={(ms) => {
-            seek(ms);
-            show(`u${under(record.utterances, ms)}`);
-          }}
-        />
+  const notice = (look: "look" | "fail", text: string, action?: string, onAction?: () => void) => (
+    <div className="notice">
+      <p className={`state ${look}`}>{text}</p>
+      {action && (
+        <button type="button" className="btn" onClick={onAction}>
+          {action}
+        </button>
       )}
+    </div>
+  );
+  return (
+    <main className="main record">
+      <Bar back="/" title={<Title key={record.title} title={record.title} locked={locked} onSave={(title) => act(api.patch(base, { title }))} />}>
+        {own && wide && (
+          <button type="button" className="btn" onClick={() => setOpen("share")}>
+            공유
+          </button>
+        )}
+        <Menu label={<Icon name="more" />} name="더 보기">
+          {own && !wide && menu("공유", "share")}
+          {own && record.status === "ready" && record.audio === "kept" && menu("이어서 녹음하기", "continue")}
+          {!locked && !wide && menu("문서 만들기", "paper")}
+          {own && menu("폴더에 넣기", "folder")}
+          {!locked && menu("낱말 한꺼번에 바꾸기", "replace")}
+          {!locked && !record.joined_ms && menu("다시 정리", "rewrite")}
+          {own && !locked && !record.joined_ms && record.audio === "kept" && menu("다시 받아쓰기", "again")}
+          <button type="button" onClick={() => window.print()}>
+            인쇄
+          </button>
+          {own && !locked && (
+            <>
+              {record.audio === "kept" && menu("음성만 지우기", "audio")}
+              <button
+                type="button"
+                className="danger"
+                onClick={() =>
+                  api.delete(base).then(() => {
+                    go("/");
+                    say("휴지통에 넣었습니다", () => {
+                      void api.post(`${base}/restore`).then(() => go(`/record/${record.id}`), fail);
+                    });
+                  }, fail)
+                }
+              >
+                휴지통에 넣기
+              </button>
+            </>
+          )}
+        </Menu>
+        <button type="button" className="btn main-action" disabled={record.status === "working"} onClick={() => setOpen("export")}>
+          내보내기
+        </button>
+      </Bar>
+      <Along record={record} now={now} />
+      {(record.status === "recording" || record.status === "paused") && notice("look", `${record.owner_name}님이 이어서 녹음하고 있습니다`)}
+      {record.status === "failed" &&
+        notice(
+          "fail",
+          `${record.joined_ms ? "이어서 녹음한 부분을 받아쓰지 못했습니다." : "다시 받아쓰지 못했습니다."} ${record.error}`,
+          own && record.audio === "kept" ? "다시 시도" : undefined,
+          () => (record.joined_ms ? void act(api.post(`${base}/transcribe`, {})) : setOpen("again")),
+        )}
+      {record.error &&
+        record.status === "ready" &&
+        notice("fail", `정리를 만들지 못했습니다. ${record.error}`, locked ? undefined : "다시 정리", () => void act(api.post(`${base}/write`, {})))}
+      {!!record.stale &&
+        !record.error &&
+        record.status === "ready" &&
+        notice("look", "원문을 고치기 전에 쓴 정리입니다", locked ? undefined : "다시 정리", () => setOpen("rewrite"))}
+      {!!record.noisy && record.status === "ready" && notice("look", "주변 소리가 커서 잘못 받아쓴 말이 많을 수 있습니다")}
       {words && !wide && (
-        <div className="tabs" role="tablist">
+        <div className="tabs under" role="tablist">
           {(
             [
               ["note", "정리"],
@@ -500,38 +440,7 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
           ))}
         </div>
       )}
-      <div className={words ? "spread" : "spread alone"}>
-        <section className="note" aria-label={asking ? "묻기" : "정리"} data-off={tab === "talk" || undefined}>
-          <Papers
-            {...{ record, locked, sheet, act }}
-            asking={asking}
-            askable={askable}
-            onSheet={(id) => {
-              setSheet(id);
-              setTab("note");
-            }}
-            onAsk={() => setTab(asking ? "note" : "ask")}
-            onNew={() => setOpen("paper")}
-          />
-          {/* Both stay, so that nothing half written is lost by looking at the other */}
-          <div hidden={asking}>
-            <NoteSheet {...{ record, locked, sheet, act }} lit={litItems} onPick={pick} onPlay={words && record.audio === "kept" ? (ms) => seek(ms, true) : undefined} />
-          </div>
-          {askable && (
-            <div hidden={!asking}>
-              <AskBox
-              title="이 대화에 묻기"
-              about="원문에 나온 말로만 답합니다. 답을 누르면 근거가 된 말을 보여 줍니다."
-              ideas={ideas(record.form.id)}
-              answers={record.questions}
-              onAsk={(question) => act(api.post(`${base}/ask`, { question }))}
-              onPick={pick}
-              onDelete={locked ? undefined : (q) => act(api.delete(`${base}/questions/${q}`))}
-            />
-            </div>
-          )}
-          {now?.step === "note_queued" && now.ahead > 0 && <p className="quiet small">앞에 {now.ahead}개가 있습니다.</p>}
-        </section>
+      <div className={words ? "duo" : "duo alone"}>
         {words && (
           <section
             className="talk"
@@ -549,35 +458,86 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
             />
           </section>
         )}
+        <section className="note" aria-label={asking ? "묻기" : "정리"} data-off={tab === "talk" || undefined}>
+          {(wide || (!asking && record.sheets.length > 0)) && (
+            <Papers
+              {...{ record, locked, sheet, act }}
+              asking={asking}
+              askable={askable && wide}
+              onSheet={(id) => {
+                setSheet(id);
+                setTab("note");
+              }}
+              onAsk={() => setTab(asking ? "note" : "ask")}
+              onNew={() => setOpen("paper")}
+            />
+          )}
+          {/* Both stay, so that nothing half written is lost by looking at the other */}
+          <div className="sheet" hidden={asking}>
+            <p className="facts small dim">
+              <span>{moment(record.recorded_at)}</span>
+              <span>{length(record.duration_ms)}</span>
+              {record.owner_name !== user.name && <span>{record.owner_name}</span>}
+              {record.folders.map((f) => (
+                <Link key={f.id} href={`/folder/${f.id}`} className="tag">
+                  {f.name}
+                </Link>
+              ))}
+            </p>
+            <NoteSheet {...{ record, locked, sheet, act }} lit={litItems} onPick={pick} onPlay={words && record.audio === "kept" ? (ms) => seek(ms, true) : undefined} />
+          </div>
+          {askable && (
+            <div className="sheet" hidden={!asking}>
+              <AskBox
+                ideas={ideas(record.form.id)}
+                answers={record.questions}
+                onAsk={(question) => act(api.post(`${base}/ask`, { question }))}
+                onPick={pick}
+                onDelete={locked ? undefined : (q) => act(api.delete(`${base}/questions/${q}`))}
+              />
+            </div>
+          )}
+        </section>
       </div>
       {slip && !wide && tab !== "talk" && cited.length > 0 && (
         <aside className="slip" aria-label="근거가 된 말">
-          {cited.map((u) => (
-            <p key={u.id} className="said">
-              <b style={{ color: speakerColor(u.speaker) }}>{speakerName(record.speakers, u.speaker)}</b> {u.text}
-            </p>
-          ))}
-          <div className="row">
-            {record.audio === "kept" && (
-              <button type="button" className="btn small" onClick={() => seek(cited[0]?.start_ms ?? 0, true)}>
-                <Icon name="play" size={16} /> {clock(cited[0]?.start_ms ?? 0)}부터 듣기
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn plain small"
-              onClick={() => {
-                setTab("talk");
-                show(`u${cited[0]?.id}`);
-              }}
-            >
-              원문에서 보기
+          <button
+            type="button"
+            className="text"
+            aria-label="원문에서 보기"
+            onClick={() => {
+              setTab("talk");
+              setSlip(false);
+              show(`u${cited[0]?.id}`);
+            }}
+          >
+            {cited.map((u) => (
+              <span key={u.id}>
+                <span style={{ color: speakerColor(u.speaker) }}>{speakerName(record.speakers, u.speaker)}</span> {u.text}
+              </span>
+            ))}
+          </button>
+          {record.audio === "kept" && (
+            <button type="button" className="btn icon" aria-label={`${clock(cited[0]?.start_ms ?? 0)}부터 듣기`} onClick={() => seek(cited[0]?.start_ms ?? 0, true)}>
+              <Icon name="play" />
             </button>
-            <button type="button" className="btn bare small" onClick={() => setSlip(false)}>
-              닫기
-            </button>
-          </div>
+          )}
+          <button type="button" className="btn icon" aria-label="닫기" onClick={() => setSlip(false)}>
+            <Icon name="close" />
+          </button>
         </aside>
+      )}
+      {words && (
+        <Player
+          record={record}
+          lit={lit}
+          audio={audio}
+          position={position}
+          onSeek={(ms) => {
+            seek(ms);
+            show(`u${under(record.utterances, ms)}`);
+          }}
+        />
       )}
       {open === "export" && <ExportDialog record={record} sheet={sheet} onClose={close} />}
       {open === "folder" && (
@@ -606,7 +566,7 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
           onClose={close}
         >
           {!!record.joined_ms && <p>이어서 녹음한 부분은 아직 받아쓰지 못했습니다. 음성을 지우면 그 부분은 없어집니다.</p>}
-          <p>원문과 정리는 남습니다. 음성은 되돌릴 수 없고, 다시 받아쓰기도 할 수 없습니다.</p>
+          <p>되돌릴 수 없고, 다시 받아쓰기도 할 수 없습니다. 원문과 정리는 남습니다.</p>
         </Dialog>
       )}
     </main>
@@ -621,19 +581,18 @@ function Title({ title, locked, onSave }: { title: string; locked: boolean; onSa
     else setNow(title);
   };
   return (
-    <h1>
-      <input
-        aria-label="제목"
-        maxLength={120}
-        readOnly={locked}
-        value={now}
-        onChange={(e) => setNow(e.target.value)}
-        onBlur={save}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur();
-          if (e.key === "Escape") setNow(title);
-        }}
-      />
-    </h1>
+    <input
+      className="titled"
+      aria-label="제목"
+      maxLength={120}
+      readOnly={locked}
+      value={now}
+      onChange={(e) => setNow(e.target.value)}
+      onBlur={save}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur();
+        if (e.key === "Escape") setNow(title);
+      }}
+    />
   );
 }
