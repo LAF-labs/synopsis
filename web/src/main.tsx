@@ -1,10 +1,8 @@
-import "@fontsource-variable/noto-serif-kr/index.css";
-import "@fontsource/ibm-plex-sans-kr/400.css";
-import "@fontsource/ibm-plex-sans-kr/600.css";
-import "./styles/tokens.css";
-import "./styles/base.css";
-import "./styles/parts.css";
+import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
+import "./design/tokens.css";
+import "./design/ui.css";
 import "./styles/app.css";
+import "./styles/record.css";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 

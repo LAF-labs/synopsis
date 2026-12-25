@@ -15,10 +15,11 @@ sherpa-onnx (https://github.com/k2-fsa/sherpa-onnx). Their own licences apply:
 
 The language model is chosen by whoever installs Synopsis. Check its licence.
 
-Fonts, bundled into the built page under the SIL Open Font License 1.1:
+Bundled into the built page, with the full texts in web/public/licenses.txt:
 
-  IBM Plex Sans KR                 Copyright IBM Corp.
-  Noto Serif KR                    Copyright Adobe
+  Pretendard (font)                SIL Open Font License 1.1, Copyright (c) 2021 Kil Hyung-jin,
+                                   with Reserved Font Name Pretendard
+  Lucide (icons)                   ISC License, Copyright (c) Lucide Icons and Contributors
 
 The recordings in examples/ are synthetic voices made with Supertonic 3 from scripts written for
 this project. No real person, patient or client appears in them.

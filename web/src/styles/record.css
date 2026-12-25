@@ -1,0 +1,659 @@
+/* One record: what was said on the left, what was written of it on the right */
+.titled {
+  width: 100%;
+  height: var(--control);
+  padding: 0 var(--s2);
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  font: inherit;
+  text-overflow: ellipsis;
+}
+.titled:not(:read-only):hover {
+  background: var(--hover);
+}
+.titled:focus {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.bar > h1:has(.titled) {
+  flex: 1;
+  margin-inline-start: calc(var(--s2) * -1);
+}
+.notice {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--row);
+}
+.main > .notice,
+[role="status"] > .notice {
+  padding: var(--s1) var(--s4);
+  border-bottom: 1px solid var(--line);
+}
+.notice p {
+  flex: 1;
+}
+.doubt {
+  color: var(--amber);
+  font-size: var(--text-s);
+  line-height: var(--line-s);
+}
+.steps {
+  display: grid;
+  gap: var(--s3);
+  text-align: start;
+}
+.steps li {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.steps li::before {
+  width: 6px;
+  margin: 0 5px;
+}
+.steps li:not(.state):not(:has(svg)) {
+  padding-inline-start: var(--s6);
+}
+
+.duo {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  min-height: 0;
+}
+.duo.alone {
+  grid-template-columns: minmax(0, 1fr);
+}
+.duo > * {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  outline-offset: -2px;
+}
+.duo > .talk {
+  padding: var(--s2) var(--s2) var(--s12);
+  background: var(--ground);
+  border-inline-end: 1px solid var(--line);
+}
+.duo > .note {
+  display: flex;
+  flex-direction: column;
+}
+.sheet {
+  flex: 1 0 auto;
+  display: grid;
+  align-content: start;
+  gap: var(--s4);
+  width: 100%;
+  max-width: calc(var(--read) + var(--s4) * 2);
+  margin-inline: auto;
+  padding: var(--s4) var(--s4) var(--s12);
+}
+.sheet > * {
+  min-width: 0;
+}
+.papers,
+.booth .note > .tabs {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  flex: none;
+  padding: var(--s2);
+  background: var(--surface);
+}
+.papers > button {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.papers > .push {
+  display: flex;
+  margin-inline-start: auto;
+}
+.papers .push .btn {
+  width: var(--control);
+  padding: 0;
+}
+
+/* ---- what was written. Gray until a person has checked it. */
+.facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s3);
+}
+.facts .tag:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.gist {
+  font-size: var(--text-l);
+  line-height: var(--line-read);
+}
+.checkbar {
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  min-height: var(--control);
+}
+.checkbar .btn {
+  margin-inline: auto calc(var(--s3) * -1);
+}
+.part header {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-height: var(--control);
+}
+.part h2 {
+  font-size: var(--text-l);
+}
+.part header .push {
+  display: flex;
+  margin-inline-start: auto;
+}
+.item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--s2);
+  margin-inline: calc(var(--s2) * -1);
+  padding: var(--s1) var(--s2);
+  border-radius: var(--radius);
+  font-size: var(--text-l);
+  line-height: var(--line-read);
+}
+.item > input {
+  position: relative;
+  top: calc((var(--text-l) * var(--line-read) - var(--icon)) / 2);
+}
+.item > .text {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-2);
+  text-align: start;
+}
+.item.checked > .text,
+.answer .text {
+  color: var(--ink);
+}
+.item .when {
+  font-variant-numeric: tabular-nums;
+}
+.item > .cite {
+  margin-top: var(--s1);
+}
+.item > .doubt {
+  flex-basis: 100%;
+  padding-inline-start: var(--s6);
+}
+.item > .edit {
+  flex: 1;
+}
+.item > .pen {
+  height: calc(var(--text-l) * var(--line-read));
+}
+.lit {
+  background: var(--blue-wash);
+}
+:is(.pen, .copy, .part header .btn, .margin-note .btn) {
+  opacity: 0;
+  transition: opacity var(--fast);
+}
+:is(.item, .part header, .margin-note):is(:hover, :focus-within) .btn,
+.item.lit .pen {
+  opacity: 1;
+}
+.edit {
+  display: grid;
+  gap: var(--s2);
+  font-size: var(--text-m);
+  line-height: var(--line-m);
+}
+.edit textarea {
+  field-sizing: content;
+  min-height: calc(var(--rem) * 4);
+}
+.item > input[type="checkbox"]:disabled {
+  opacity: 0.4;
+}
+
+/* ---- what was said */
+.talk > section {
+  padding-top: var(--s2);
+}
+.talk > .passage-title {
+  margin-top: var(--s2);
+}
+.passage-title {
+  position: sticky;
+  top: calc(var(--s2) * -1);
+  z-index: 1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: var(--s2);
+  background: var(--ground);
+}
+.passage-title > span:first-child {
+  overflow: hidden; /* one line, so that the next title covers it whole */
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.passage {
+  padding: 0 var(--s2) var(--s2);
+}
+.passage li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s2);
+  padding: var(--s1) 0;
+  color: var(--ink-2);
+}
+.passage button {
+  text-align: start;
+}
+.passage button:hover {
+  color: var(--ink);
+}
+.line {
+  position: relative;
+  margin-top: var(--s3);
+  padding: var(--s1) var(--s2);
+  border-radius: var(--radius);
+  outline: 0;
+}
+.line.same {
+  margin-top: 0;
+}
+.line.playing {
+  background: var(--selected);
+}
+.line.lit {
+  background: var(--blue-wash);
+}
+.line .who {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s2);
+}
+.line .who > :first-child {
+  font-weight: var(--medium);
+}
+.words {
+  line-height: var(--line-read);
+}
+.words .translated {
+  color: var(--ink-2);
+}
+.hidden-words .words p {
+  color: var(--ink-2);
+  text-decoration: line-through;
+}
+.misheard {
+  margin: var(--s1) 0;
+}
+.misheard .row {
+  margin-inline-start: calc(var(--s3) * -1);
+}
+.tools {
+  position: absolute;
+  top: calc(var(--s4) * -1);
+  right: var(--s1);
+  z-index: 1;
+  display: flex;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  opacity: 0;
+  pointer-events: none;
+}
+.line:is(:hover, :focus-within) > .words > .tools {
+  opacity: 1;
+  pointer-events: auto;
+}
+.line:focus-within {
+  z-index: 2;
+}
+.margin-note {
+  display: flex;
+  align-items: center;
+  margin: var(--s2);
+  padding-inline-start: var(--s3);
+  border-inline-start: 2px solid var(--line-strong);
+}
+.margin-note p {
+  flex: 1;
+}
+
+/* ---- asking */
+.answer {
+  display: grid;
+  gap: var(--s4);
+}
+.answer + .answer {
+  margin-top: var(--s8);
+}
+.answer .said button {
+  margin-inline-start: var(--s2);
+  vertical-align: middle;
+  color: var(--ink-2);
+}
+.answer .text {
+  text-align: start;
+}
+.answer .text:hover {
+  color: var(--blue);
+}
+.source {
+  display: grid;
+  gap: var(--s1);
+  margin-top: var(--s2);
+  padding-inline-start: var(--s3);
+  border-inline-start: 2px solid var(--line-strong);
+  font-size: var(--text-m);
+  line-height: var(--line-m);
+}
+.source:hover {
+  border-color: var(--blue);
+}
+.ideas {
+  display: grid;
+  justify-items: start;
+  margin-bottom: var(--s2);
+}
+.ideas button {
+  min-height: var(--control);
+  padding: 0 var(--s2);
+  border-radius: var(--radius);
+  color: var(--ink-2);
+  text-align: start;
+}
+.ideas button:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.ask {
+  display: grid;
+  gap: var(--s4);
+  font-size: var(--text-l);
+  line-height: var(--line-read);
+}
+.ask .composer,
+.ask .ideas,
+.ask .state {
+  font-size: var(--text-m);
+  line-height: var(--line-m);
+}
+.sheet .composer {
+  padding: 0;
+}
+
+/* ---- the strip of the talk */
+.player,
+.deck {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  flex: none;
+  min-height: var(--bar);
+  padding: 0 var(--s2) env(safe-area-inset-bottom);
+  border-top: 1px solid var(--line);
+}
+.player > .num {
+  white-space: nowrap;
+}
+.track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: var(--control);
+  padding-block: var(--s1);
+  cursor: pointer;
+  touch-action: none;
+}
+.lanes {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.lanes .bed {
+  fill: var(--line);
+}
+.needle {
+  position: absolute;
+  inset-block: 0;
+  width: 2px;
+  background: var(--ink);
+  pointer-events: none;
+}
+.slip {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s1);
+  max-height: 32dvh;
+  padding: var(--s2);
+  overflow-y: auto;
+  background: var(--blue-wash);
+}
+.slip .text {
+  flex: 1;
+  display: grid;
+  gap: var(--s1);
+  padding: var(--s2);
+  text-align: start;
+}
+
+/* ---- while people talk */
+.booth > .duo {
+  grid-template-columns: minmax(0, 1fr) minmax(calc(var(--rem) * 20), calc(var(--rem) * 26));
+}
+.booth .talk > .state {
+  padding: var(--s3) var(--s2);
+}
+.memo {
+  white-space: pre-wrap;
+}
+.points {
+  gap: 0;
+  padding: 0 var(--s2);
+}
+.points button {
+  justify-content: space-between;
+}
+.booth .note .sheet {
+  align-content: end;
+  padding-bottom: var(--s4);
+}
+.booth .note .points {
+  align-content: start;
+}
+.deck {
+  padding-inline-start: var(--s4);
+  white-space: nowrap;
+}
+.deck .main-action {
+  margin-inline-start: var(--s1);
+}
+.live::before {
+  animation: ds-pulse 1.2s ease-in-out infinite;
+}
+.wave {
+  flex: 1;
+  min-width: 0;
+  height: var(--control);
+  color: var(--line-strong);
+}
+.wave[data-on] {
+  color: var(--ink-2);
+}
+.curtain,
+.stage {
+  position: fixed;
+  inset: 0;
+  z-index: 3;
+  background: var(--surface);
+}
+.curtain .num {
+  font-size: calc(var(--rem) * 4); /* read from across the table */
+}
+.stage {
+  display: flex;
+  flex-direction: column;
+}
+.stage [role="log"] {
+  flex: 1;
+  display: grid;
+  align-content: end;
+  gap: var(--s8);
+  min-height: 0;
+  padding: var(--s8);
+  overflow: hidden;
+  font-size: clamp(calc(var(--rem) * 1.75), 4.5vw, calc(var(--rem) * 4));
+  line-height: 1.4;
+}
+.stage .translated {
+  color: var(--ink-2);
+}
+
+@media (pointer: coarse) {
+  .pen {
+    display: none;
+  }
+  .item:is(.lit, :focus-within) .pen {
+    display: inline-flex;
+  }
+  :is(.part header .btn, .margin-note .btn) {
+    opacity: 1;
+  }
+  :is(.item > .cite, .who button, .said button) {
+    position: relative;
+  }
+  :is(.item > .cite, .who button, .said button)::after {
+    content: "";
+    position: absolute;
+    inset: calc(var(--s4) * -1) calc(var(--s2) * -1);
+  }
+  :is(.item .text, .answer .text, .passage button) {
+    min-height: var(--control);
+  }
+  .item {
+    padding-block: 0;
+  }
+  .item > .text {
+    padding-block: var(--s2);
+  }
+  .item > input {
+    margin-top: var(--s2);
+  }
+  .item > .pen {
+    height: var(--control);
+  }
+  .item > .cite {
+    margin-top: var(--s3);
+  }
+  .passage li {
+    padding: 0;
+  }
+}
+@media (max-width: 1000px) {
+  .record .duo {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .record .duo > [data-off] {
+    display: none;
+  }
+  .record .duo > .talk {
+    border: 0;
+  }
+  .papers {
+    padding-top: 0;
+  }
+  .booth > .duo {
+    grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
+  }
+  .booth .duo > .talk {
+    border: 0;
+  }
+  .booth .duo > .note {
+    max-height: 38dvh;
+    border-top: 1px solid var(--line);
+  }
+}
+@media (max-width: 480px) {
+  .deck {
+    flex-wrap: wrap; /* with the largest letters */
+    padding-block: var(--s1);
+  }
+  .deck .wave {
+    min-width: var(--s8);
+  }
+  .deck .main-action {
+    margin-inline-start: auto;
+  }
+  .player > .num .dim {
+    display: none;
+  }
+}
+
+/* The note on paper */
+@media print {
+  :root[data-theme] {
+    color-scheme: light; /* paper is white, also when the screen is not */
+    --surface: #ffffff;
+    --ink: #171717;
+    --ink-2: #666666;
+    --amber: #b45309;
+  }
+  .side,
+  .tabs,
+  .bar .btn,
+  .bar .push,
+  .talk,
+  .papers,
+  .player,
+  .checkbar,
+  .ask,
+  .notice,
+  .slip,
+  .cite,
+  .toasts,
+  .part .btn {
+    display: none !important;
+  }
+  .app,
+  .main,
+  .duo,
+  .duo > .note {
+    display: block;
+    height: auto;
+    margin: 0;
+    border: 0;
+    overflow: visible;
+  }
+  .record .duo > .note[data-off] {
+    display: block; /* whichever side was open */
+  }
+  .record .note > .sheet {
+    display: none;
+  }
+  .record .note > .sheet:has(.facts) {
+    display: grid !important;
+  }
+  .bar,
+  .sheet {
+    max-width: none;
+    padding-inline: 0;
+  }
+  body {
+    background: #fff;
+  }
+  input[type="checkbox"] {
+    print-color-adjust: exact; /* or the ticks would be white on white */
+  }
+}

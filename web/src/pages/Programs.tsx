@@ -28,75 +28,72 @@ export function Programs() {
     load();
   };
   return (
-    <div className="stack">
-      <section className="stack">
-        <div className="head" style={{ alignItems: "center", marginBottom: 0 }}>
-          <div>
-            <h2>붙여넣을 글의 모양</h2>
-            <p className="quiet">쓰는 프로그램의 입력 칸에 맞게 만들어 두면 모두가 골라 쓸 수 있습니다. 어떤 프로그램이든 됩니다.</p>
-          </div>
-          <button type="button" className="btn" onClick={() => setOpen({ layout: { name: "", body: "" } })}>
-            모양 추가
-          </button>
-        </div>
-        <ul>
-          {ways?.layouts.map((x) => (
-            <li key={x.id}>
-              {x.name}{" "}
-              <button
-                type="button"
-                className="btn bare small"
-                aria-label={`${x.name} ${x.own ? "고치기" : "바탕으로 새로 만들기"}`}
-                onClick={() => setOpen({ layout: x.own ? x : { name: `${x.name} (우리 것)`, body: x.body } })}
-              >
-                {x.own ? "고치기" : "바탕으로 새로 만들기"}
-              </button>
-            </li>
-          ))}
-        </ul>
-      </section>
-      <section className="stack">
-        <div className="head" style={{ alignItems: "center", marginBottom: 0 }}>
-          <div>
-            <h2>직접 받아 가는 프로그램</h2>
-            <p className="quiet">
-              사람이 ‘보내기’를 누른 기록만 가져가고, 7일이 지나면 지웁니다. 연결하는 방법은 docs/CONNECT.md에 있습니다.
-            </p>
-          </div>
-          <button type="button" className="btn" onClick={() => setOpen("program")}>
-            프로그램 추가
-          </button>
-        </div>
-        {programs.length ? (
-          <ul>
+    <>
+      <div className="scroll">
+        <table className="table">
+          <thead>
+            <tr>
+              <th className="grow">받아 가는 프로그램</th>
+              <th className="n">기다리는 기록</th>
+              <th className="wide">마지막으로 옴</th>
+            </tr>
+          </thead>
+          <tbody>
             {programs.map((p) => (
-              <li key={p.id}>
-                {p.name}, {p.seen_at ? `${moment(p.seen_at)}에 다녀감` : "아직 온 적 없음"}
-                {p.waiting > 0 && `, ${p.waiting}개 기다림`}{" "}
-                <button type="button" className="btn bare small" aria-label={`${p.name} 끊기`} onClick={() => setOpen({ drop: p })}>
-                  끊기
-                </button>
-              </li>
+              <tr key={p.id} onClick={() => setOpen({ drop: p })}>
+                <td className="grow">
+                  <button type="button">{p.name}</button>
+                </td>
+                <td className="n">{p.waiting}</td>
+                <td className="num dim wide">{p.seen_at ? moment(p.seen_at) : ""}</td>
+              </tr>
             ))}
-          </ul>
-        ) : (
-          <p className="quiet">아직 없습니다.</p>
-        )}
-      </section>
+          </tbody>
+        </table>
+      </div>
+      <button type="button" className="btn main-action below" onClick={() => setOpen("program")}>
+        프로그램 추가
+      </button>
+      <div className="scroll">
+        <table className="table">
+          <thead>
+            <tr>
+              <th className="grow">붙여넣을 글의 모양</th>
+              <th>만든 곳</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ways?.layouts.map((x) => {
+              const layout = x.own ? x : { name: `${x.name} 2`, body: x.body }; // ours are a start for their own
+              return (
+                <tr key={x.id} onClick={() => setOpen({ layout })}>
+                  <td className="grow">
+                    <button type="button">{x.name}</button>
+                  </td>
+                  <td className="dim">{x.own ? "우리 기관" : "기본"}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <button type="button" className="btn below" onClick={() => setOpen({ layout: {} })}>
+        모양 추가
+      </button>
       {open === "program" && <ProgramDialog onClose={close} />}
       {open && open !== "program" && "layout" in open && <LayoutDialog layout={open.layout} names={ways?.names ?? []} onClose={close} />}
       {open && open !== "program" && "drop" in open && (
         <Dialog
           title={`${open.drop.name} 연결을 끊을까요?`}
           danger
-          submit="끊기"
+          submit="연결 끊기"
           onSubmit={() => api.delete(`/admin/programs/${open.drop.id}`).then(close, fail)}
           onClose={close}
         >
-          <p>이 프로그램의 열쇠는 더 쓸 수 없고, 가져가지 않은 {open.drop.waiting}개는 지워집니다. 이미 가져간 것은 그 프로그램에 남습니다.</p>
+          <p>열쇠를 더 쓸 수 없고, 가져가지 않은 기록 {open.drop.waiting}개는 보내지지 않습니다. 이미 가져간 기록은 그 프로그램에 남습니다.</p>
         </Dialog>
       )}
-    </div>
+    </>
   );
 }
 
@@ -109,44 +106,40 @@ function LayoutDialog({ layout, names, onClose }: { layout: Partial<Layout>; nam
     setBody(`${body.slice(0, at)}{${word}}${body.slice(box.current?.selectionEnd ?? at)}`);
     box.current?.focus();
   };
+  const done = (what: string) => () => {
+    say(what);
+    onClose();
+  };
   const save = () =>
-    (layout.id ? api.put(`/admin/layouts/${layout.id}`, { name, body }) : api.post("/admin/layouts", { name, body })).then(() => {
-      say("모양을 저장했습니다");
-      onClose();
-    }, fail);
+    (layout.id ? api.put(`/admin/layouts/${layout.id}`, { name, body }) : api.post("/admin/layouts", { name, body })).then(done("모양을 저장했습니다"), fail);
   return (
     <Dialog title={layout.id ? "모양 고치기" : "모양 추가"} submit="저장" busy={!name.trim() || !body.trim()} onSubmit={save} onClose={onClose}>
-      <div className="field">
-        <label htmlFor="layout-name">이름</label>
-        <input id="layout-name" className="input" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
-      </div>
-      <div className="field">
-        <label htmlFor="layout-body">모양</label>
-        <textarea ref={box} id="layout-body" className="input" rows={9} maxLength={4000} aria-describedby="layout-hint" value={body} onChange={(e) => setBody(e.target.value)} />
-        <p className="hint" id="layout-hint">
-          중괄호로 묶은 이름 자리에 내용이 들어갑니다. 양식의 항목 제목도 쓸 수 있습니다. 예: <code>- {"{할 일}"}</code>이라고 적으면 할 일마다 한 줄이 됩니다. 넣을
-          내용이 없는 문단은 빠집니다.
-        </p>
-      </div>
-      <div className="row">
+      <label className="field">
+        <span>이름</span>
+        <input className="input" maxLength={40} value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label className="field">
+        <span>모양</span>
+        <textarea
+          ref={box}
+          className="input"
+          rows={9}
+          maxLength={4000}
+          placeholder={"{일시}\n\n할 일\n- {할 일}"}
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+        />
+      </label>
+      <div className="row" role="group" aria-label="넣을 것">
         {names.map((n) => (
-          <button key={n} type="button" className="btn plain small" onClick={() => put(n)}>
+          <button key={n} type="button" className="btn" onClick={() => put(n)}>
             {n}
           </button>
         ))}
       </div>
       {layout.id && (
-        <button
-          type="button"
-          className="btn bare small"
-          onClick={() =>
-            api.delete(`/admin/layouts/${layout.id}`).then(() => {
-              say("모양을 지웠습니다");
-              onClose();
-            }, fail)
-          }
-        >
-          이 모양 지우기
+        <button type="button" className="btn start" onClick={() => api.delete(`/admin/layouts/${layout.id}`).then(done("모양을 지웠습니다"), fail)}>
+          모양 지우기
         </button>
       )}
     </Dialog>
@@ -158,30 +151,26 @@ function ProgramDialog({ onClose }: { onClose: () => void }) {
   const [key, setKey] = useState("");
   if (key)
     return (
-      <Dialog title="열쇠를 옮겨 적으세요" cancel="옮겨 적었습니다" onClose={onClose}>
-        <p>
-          {name}에 넣을 열쇠입니다. <strong>지금 한 번만 보입니다.</strong> 잃어버리면 연결을 끊고 새로 추가하세요.
-        </p>
+      <Dialog title="열쇠 전하기" onClose={onClose}>
+        <p>{name}</p>
         <p className="secret" style={{ overflowWrap: "anywhere" }}>
           {key}
         </p>
+        <p className="state look">창을 닫으면 다시 볼 수 없습니다</p>
       </Dialog>
     );
   return (
     <Dialog
       title="프로그램 추가"
-      submit="열쇠 만들기"
+      submit="추가"
       busy={!name.trim()}
       onSubmit={() => api.post<{ key: string }>("/admin/programs", { name }).then((r) => setKey(r.key), fail)}
       onClose={onClose}
     >
-      <div className="field">
-        <label htmlFor="program-name">이름</label>
-        <input id="program-name" className="input" maxLength={40} aria-describedby="program-hint" value={name} onChange={(e) => setName(e.target.value)} />
-        <p className="hint" id="program-hint">
-          사람들이 ‘보내기’에서 보고 고를 이름입니다. 예: 전자차트, 사건 관리
-        </p>
-      </div>
+      <label className="field">
+        <span>이름</span>
+        <input className="input" autoFocus maxLength={40} placeholder="전자차트, 사건 관리" value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
     </Dialog>
   );
 }

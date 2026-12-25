@@ -1,5 +1,5 @@
 import { type PointerEvent, type RefObject, useEffect, useMemo, useRef, useState } from "react";
-import { clock, speakerColor, speakerName } from "../format";
+import { clock } from "../format";
 import { Icon } from "../parts/Icon";
 import { Lanes } from "../parts/Lanes";
 import type { RecordData } from "../types";
@@ -11,6 +11,8 @@ interface Props {
   position: RefObject<number>; // milliseconds, also where there is no sound any more
   onSeek: (ms: number) => void;
 }
+
+const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
 
 /** The talk at a glance: who spoke when, where the evidence is, and where the sound is now. */
 export function Player({ record, lit, audio, position, onSeek }: Props) {
@@ -60,20 +62,14 @@ export function Player({ record, lit, audio, position, onSeek }: Props) {
   };
   return (
     <div className="player">
-      {kept ? (
-        <button type="button" className="btn play" aria-label={playing ? "멈추기" : "듣기"} onClick={toggle}>
+      {kept && (
+        <button type="button" className="btn icon" aria-label={playing ? "멈추기" : "듣기"} onClick={toggle}>
           <Icon name={playing ? "pause" : "play"} />
         </button>
-      ) : (
-        <span className="quiet small">음성 없음</span>
       )}
-      <div className="names" aria-hidden="true">
-        {lanes.map((i) => (
-          <span key={i} style={{ color: speakerColor(i) }}>
-            {speakerName(record.speakers, i)}
-          </span>
-        ))}
-      </div>
+      <span className="num small">
+        {clock(at)} <span className="dim">/ {clock(length)}</span>
+      </span>
       <div
         ref={track}
         className="track"
@@ -97,23 +93,15 @@ export function Player({ record, lit, audio, position, onSeek }: Props) {
           onChange={(e) => onSeek(Number(e.target.value))}
         />
       </div>
-      <div className="times num">
-        <span>
-          {clock(at)} / {clock(length)}
-        </span>
-        {kept && (
-          <label>
-            <span className="sr">듣는 속도</span>
-            <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
-              {[0.75, 1, 1.25, 1.5, 2].map((s) => (
-                <option key={s} value={s}>
-                  {s}배속
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-      </div>
+      {kept && (
+        <select className="btn num" aria-label="듣는 속도" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
+          {SPEEDS.map((s) => (
+            <option key={s} value={s}>
+              {s}x
+            </option>
+          ))}
+        </select>
+      )}
       {kept && (
         <audio
           ref={audio}

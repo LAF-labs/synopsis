@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, memo, useMemo, useRef, useState } from "react";
+import { type FormEvent, memo, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { clock, josa, speakerColor, speakerName } from "../format";
 import { Dialog } from "../parts/Dialog";
@@ -31,7 +31,13 @@ export function TalkSheet({ record, locked, lit, playing, reading, onReading, on
         ...record.passages.map((p) => ({ at: p.start_ms, p })),
         ...(reading === "all" ? record.utterances.map((u) => ({ at: u.start_ms, u })) : []),
         ...record.notes.map((n) => ({ at: n.at_ms, n })),
-      ].sort((a, b) => a.at - b.at),
+      ]
+        .sort((a, b) => a.at - b.at)
+        // The name stands only where the speaker changes, as in a script.
+        .map((r, i, all) => {
+          const before = all[i - 1];
+          return "u" in r ? { ...r, same: !!before && "u" in before && before.u.speaker === r.u.speaker } : r;
+        }),
     [record.passages, record.utterances, record.notes, reading],
   );
   const guessed = locked ? [] : record.speakers.filter((s) => s.guess && !s.name);
@@ -43,27 +49,20 @@ export function TalkSheet({ record, locked, lit, playing, reading, onReading, on
   return (
     <>
       {guessed.length > 0 && (
-        <div className="guess">
-          <p>
-            {guessed.map((s, i) => (
-              <span key={s.idx}>
-                {i > 0 && ", "}
-                <b style={{ color: speakerColor(s.idx) }}>{speakerName([], s.idx)}</b>은 {s.guess}
-              </span>
-            ))}
-            인 것 같습니다.
+        <div className="notice guess" role="status">
+          <p className="state look">
+            {guessed.map((s) => `${speakerName([], s.idx)} ${s.guess}`).join(", ")}
           </p>
-          <div className="row">
-            <button type="button" className="btn small" onClick={accept}>
-              맞음
-            </button>
-            <button type="button" className="btn plain small" onClick={() => setNaming(guessed[0]?.idx ?? 0)}>
-              직접 적기
-            </button>
-          </div>
+          <button type="button" className="btn" onClick={accept}>
+            맞음
+          </button>
+          <button type="button" className="btn" onClick={() => setNaming(guessed[0]?.idx ?? 0)}>
+            직접 적기
+          </button>
         </div>
       )}
       {record.passages.length > 0 && <ReadingChoice reading={reading} set={onReading} />}
+      {/* One flat list: a line keeps its half-written words when the passages come in or change */}
       {rows.map((r) =>
         "p" in r ? (
           <PassageHead key={`p${r.p.id}`} passage={r.p} onPick={onPick} />
@@ -72,6 +71,7 @@ export function TalkSheet({ record, locked, lit, playing, reading, onReading, on
             key={`u${r.u.id}`}
             base={base}
             u={r.u}
+            same={r.same}
             speakers={record.speakers}
             locked={locked}
             lit={lit.has(r.u.id)}
@@ -96,6 +96,7 @@ export function TalkSheet({ record, locked, lit, playing, reading, onReading, on
 interface LineProps {
   base: string;
   u: Utterance;
+  same: boolean; // the speaker of the line before goes on
   speakers: Speaker[];
   locked: boolean;
   lit: boolean;
@@ -105,50 +106,50 @@ interface LineProps {
   handlers: { current: Pick<Props, "onPlay" | "onCited" | "act"> & { setNaming: (n: number) => void } };
 }
 
-const Line = memo(function Line({ base, u, speakers, locked, lit, cited, playing, sound, handlers }: LineProps) {
+const Line = memo(function Line({ base, u, same, speakers, locked, lit, cited, playing, sound, handlers }: LineProps) {
   const [editing, setEditing] = useState(false);
   const { act, onPlay, onCited, setNaming } = handlers.current;
   const path = `${base}/utterances/${u.id}`;
   const change = (body: object) => act(api.patch(path, body));
   const name = speakerName(speakers, u.speaker);
   const next = Math.max(-1, ...speakers.map((s) => s.idx)) + 1;
-  const css = ["line", lit && "lit", cited && "cited", playing && "playing", u.hidden && "hidden-words"].filter(Boolean).join(" ");
-  return (
-    <div className={css} id={`u${u.id}`}>
-      <span className="at">
-        {sound ? (
-          <button type="button" title="여기부터 듣기" onClick={() => onPlay(u.start_ms)}>
-            {clock(u.start_ms)}
+  const css = ["line", same && "same", lit && "lit", playing && "playing", u.hidden && "hidden-words"].filter(Boolean).join(" ");
+  const start = clock(u.start_ms);
+  const speakerChoices = (
+    <>
+      <button type="button" onClick={() => setNaming(u.speaker ?? 0)}>
+        이름 바꾸기
+      </button>
+      {speakers
+        .filter((s) => s.idx !== u.speaker)
+        .map((s) => (
+          <button key={s.idx} type="button" onClick={() => change({ speaker: s.idx })}>
+            이 말은 {speakerName(speakers, s.idx)}
           </button>
-        ) : (
-          <span>{clock(u.start_ms)}</span>
-        )}
-      </span>
-      <span className="who" style={{ color: speakerColor(u.speaker) }}>
-        {locked ? (
-          <span>{name}</span>
-        ) : (
-          <Menu left className="" label={name} name={`${name}, 화자 바꾸기`}>
-            <button type="button" onClick={() => setNaming(u.speaker ?? 0)}>
-              ‘{name}’ 이름 바꾸기
-            </button>
-            <hr />
-            {speakers
-              .filter((s) => s.idx !== u.speaker)
-              .map((s) => (
-                <button key={s.idx} type="button" onClick={() => change({ speaker: s.idx })}>
-                  이 말은 {speakerName(speakers, s.idx)}
-                </button>
-              ))}
-            {next < 16 && (
-              <button type="button" onClick={() => change({ speaker: next })}>
-                이 말은 다른 사람
-              </button>
-            )}
-          </Menu>
-        )}
-      </span>
-      <div className="said words">
+        ))}
+      {next < 16 && (
+        <button type="button" onClick={() => change({ speaker: next })}>
+          이 말은 다른 사람
+        </button>
+      )}
+    </>
+  );
+  return (
+    // Touched, it takes the focus, and its tools come out
+    <div className={css} id={`u${u.id}`} tabIndex={-1}>
+      {!same && (
+        <div className="who">
+          {locked ? (
+            <span style={{ color: speakerColor(u.speaker) }}>{name}</span>
+          ) : (
+            <Menu className="" label={<span style={{ color: speakerColor(u.speaker) }}>{name}</span>} name={`${name}, 화자 바꾸기`}>
+              {speakerChoices}
+            </Menu>
+          )}
+          <span className="num small dim">{start}</span>
+        </div>
+      )}
+      <div className="words">
         {editing ? (
           <LineEditor
             text={u.text}
@@ -161,63 +162,61 @@ const Line = memo(function Line({ base, u, speakers, locked, lit, cited, playing
                 if (text !== u.text) await api.patch(path, { text });
                 await api.post(`${path}/split`, { at });
               };
-              if (await act(work(), "둘로 나눴습니다. 화자를 확인해 주세요.")) setEditing(false);
+              if (await act(work(), "둘로 나눴습니다")) setEditing(false);
             }}
           />
         ) : (
           <>
-            <p>
-              <span>{u.text}</span>
-            </p>
+            <p>{u.text}</p>
             {u.translated && <p className="translated">{u.translated}</p>}
             {u.doubt && !u.hidden && (
               <div className="misheard">
                 <p className="doubt">{u.doubt}</p>
-                <p className="small quiet">
-                  다시 들은 말: <span className="said">“{u.other}”</span>
-                </p>
+                <p className="dim">“{u.other}”</p>
                 <div className="row">
                   {sound && (
-                    <button type="button" className="btn plain small" onClick={() => onPlay(u.start_ms)}>
-                      <Icon name="play" size={16} /> 들어 보기
+                    <button type="button" className="btn" onClick={() => onPlay(u.start_ms)}>
+                      들어 보기
                     </button>
                   )}
                   {!locked && (
-                    <>
-                      <button type="button" className="btn plain small" onClick={() => change({ settled: true })}>
-                        적힌 숫자가 맞음
-                      </button>
-                      <button type="button" className="btn plain small" onClick={() => setEditing(true)}>
-                        고치기
-                      </button>
-                    </>
+                    <button type="button" className="btn" onClick={() => change({ settled: true })}>
+                      적힌 숫자가 맞음
+                    </button>
                   )}
                 </div>
               </div>
             )}
-            {(!locked || cited) && (
-              <Tools>
-                {cited && (
-                  <button type="button" className="btn bare small" onClick={() => onCited(u.id)}>
-                    정리에서 보기
+            {(sound || !locked || cited) && (
+              <div className="tools">
+                {sound && (
+                  <button type="button" className="btn num" title="여기부터 듣기" onClick={() => onPlay(u.start_ms)}>
+                    <Icon name="play" /> {start}
                   </button>
                 )}
                 {!locked && (
-                  <>
-                    <button type="button" className="btn bare small" onClick={() => setEditing(true)}>
-                      <Icon name="pen" size={16} /> 고치기
-                    </button>
-                    <button
-                      type="button"
-                      className="btn bare small"
-                      title="정리와 내보내기에서 빠집니다"
-                      onClick={() => change({ hidden: !u.hidden })}
-                    >
-                      {u.hidden ? "다시 넣기" : "빼기"}
-                    </button>
-                  </>
+                  <button type="button" className="btn icon" aria-label="고치기" onClick={() => setEditing(true)}>
+                    <Icon name="pen" />
+                  </button>
                 )}
-              </Tools>
+                {(!locked || cited) && (
+                  <Menu label={<Icon name="more" />} name="이 말 다루기">
+                    {cited && (
+                      <button type="button" onClick={() => onCited(u.id)}>
+                        정리에서 보기
+                      </button>
+                    )}
+                    {!locked && (
+                      <>
+                        {same && speakerChoices}
+                        <button type="button" onClick={() => change({ hidden: !u.hidden })}>
+                          {u.hidden ? "다시 넣기" : "정리에서 빼기"}
+                        </button>
+                      </>
+                    )}
+                  </Menu>
+                )}
+              </div>
             )}
           </>
         )}
@@ -225,10 +224,6 @@ const Line = memo(function Line({ base, u, speakers, locked, lit, cited, playing
     </div>
   );
 });
-
-function Tools({ children }: { children: ReactNode }) {
-  return <div className="tools">{children}</div>;
-}
 
 function LineEditor({ text, onSave, onSplit, onCancel }: {
   text: string;
@@ -264,12 +259,12 @@ function LineEditor({ text, onSave, onSplit, onCancel }: {
         }}
       />
       <div className="row">
-        <button className="btn small">저장</button>
-        <button type="button" className="btn plain small" onClick={onCancel}>
+        <button className="btn">저장</button>
+        <button type="button" className="btn" onClick={onCancel}>
           취소
         </button>
-        <button type="button" className="btn bare small" disabled={!divides} onClick={() => onSplit(words, at)}>
-          커서 자리에서 둘로 나누기
+        <button type="button" className="btn" disabled={!divides} onClick={() => onSplit(words, at)}>
+          커서에서 나누기
         </button>
       </div>
     </form>
@@ -303,7 +298,7 @@ function NameDialog({ record, index, act, onClose }: { record: RecordData; index
             <label htmlFor={`name${s.idx}`} style={{ color: speakerColor(s.idx) }}>
               화자 {s.idx + 1}
             </label>
-            {first && <p className="said small quiet">“{first.text.slice(0, 60)}”</p>}
+            {first && <p className="small dim">“{first.text.slice(0, 60)}”</p>}
             <div className="pair">
               <input
                 id={`name${s.idx}`}
