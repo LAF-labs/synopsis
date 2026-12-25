@@ -3,7 +3,7 @@
   "short_name": "Synopsis",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#e8eeeb",
-  "theme_color": "#e8eeeb",
+  "background_color": "#fafafa",
+  "theme_color": "#fafafa",
   "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
 }

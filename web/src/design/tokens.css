@@ -1,0 +1,84 @@
+/* LAF AI 공통 값. 근거는 DESIGN.md. 여기 없는 크기, 간격, 색은 쓰지 않는다. */
+:root {
+  color-scheme: light;
+  --rem: 1.6rem; /* the root is 62.5%, see app.css */
+
+  /* 글씨는 세 개뿐 */
+  --font: "Pretendard Variable", Pretendard, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --text-s: calc(var(--rem) * 0.8125); /* 13: 날짜, 개수, 항목 이름 */
+  --text-m: calc(var(--rem) * 0.875);  /* 14: 나머지 전부 */
+  --text-l: calc(var(--rem) * 1);      /* 16: 화면 제목, 길게 읽는 글 */
+  --line-s: 1.4;
+  --line-m: 1.45;
+  --line-l: 1.5;
+  --line-read: 1.7;  /* 길게 읽는 한글 */
+  --normal: 400;
+  --medium: 500;     /* 제목, 고른 것, 단추 */
+
+  /* 간격 */
+  --s1: calc(var(--rem) * 0.25); /* 4 */
+  --s2: calc(var(--rem) * 0.5);  /* 8 */
+  --s3: calc(var(--rem) * 0.75); /* 12 */
+  --s4: calc(var(--rem) * 1);    /* 16 */
+  --s6: calc(var(--rem) * 1.5);  /* 24 */
+  --s8: calc(var(--rem) * 2);    /* 32 */
+  --s12: calc(var(--rem) * 3);   /* 48 */
+
+  /* 크기 */
+  --control: calc(var(--rem) * 2);   /* 32: 단추, 입력, 메뉴 줄 */
+  --row: calc(var(--rem) * 2.5);     /* 40: 목록 줄 */
+  --bar: calc(var(--rem) * 3);       /* 48: 위 막대 */
+  --side: calc(var(--rem) * 15);     /* 240: 옆줄 */
+  --read: calc(var(--rem) * 42);     /* 672: 읽는 글의 폭 */
+  --icon: calc(var(--rem) * 1);      /* 16 */
+  --radius: 6px;       /* 단추, 입력, 줄 */
+  --radius-l: 8px;     /* 판, 메뉴, 창 */
+
+  /* 색: 회색이 기본, 파랑은 고른 것과 근거, 나머지는 상태 */
+  --ground: #fafafa;   /* 옆줄, 바탕 */
+  --surface: #ffffff;  /* 일하는 곳 */
+  --hover: #f5f5f5;
+  --selected: #ededed;
+  --line: #e5e5e5;
+  --line-strong: #d4d4d4;
+  --ink: #171717;
+  --ink-2: #666666;
+  --solid: #171717;    /* 주 단추 */
+  --solid-hover: #404040;
+  --on-solid: #ffffff;
+  --blue: #2563eb;
+  --blue-wash: #eff6ff;
+  --green: #15803d;
+  --amber: #b45309;
+  --amber-wash: #fffbeb;
+  --red: #dc2626;
+  --shadow: 0 0 0 1px rgb(0 0 0 / .06), 0 8px 24px rgb(0 0 0 / .1); /* 메뉴와 창에만 */
+
+  --fast: 150ms ease-out;
+}
+
+@media (pointer: coarse) {
+  :root { --control: calc(var(--rem) * 2.75); --row: calc(var(--rem) * 3); --bar: calc(var(--rem) * 3.25); }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ground: #0a0a0a;
+  --surface: #171717;
+  --hover: #222222;
+  --selected: #2e2e2e;
+  --line: #2e2e2e;
+  --line-strong: #454545;
+  --ink: #ededed;
+  --ink-2: #a1a1a1;
+  --solid: #ededed;
+  --solid-hover: #cfcfcf;
+  --on-solid: #171717;
+  --blue: #60a5fa;
+  --blue-wash: #172554;
+  --green: #4ade80;
+  --amber: #fbbf24;
+  --amber-wash: #2e2008;
+  --red: #f87171;
+  --shadow: 0 0 0 1px rgb(255 255 255 / .1), 0 8px 24px rgb(0 0 0 / .5);
+}

@@ -29,7 +29,7 @@ export function Toasts() {
   return (
     <div className="toasts" role="status">
       {list.map((m) => (
-        <div key={m.id} className={m.bad ? "toast bad" : "toast"}>
+        <div key={m.id} className="toast">
           {m.text}
           {m.undo && (
             <button

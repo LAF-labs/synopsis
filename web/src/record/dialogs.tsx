@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useHere } from "../App";
 import { api } from "../api";
-import { useForms } from "../pages/Home";
+import { Choice } from "../parts/Bar";
 import { Dialog } from "../parts/Dialog";
+import { useShelf } from "../parts/Shell";
 import { Told, consent } from "../parts/Told";
 import { fail, say } from "../parts/toast";
 import { hand, take } from "../recorder/handoff";
@@ -30,38 +31,26 @@ export function ExportDialog({ record, sheet, onClose }: Omit<Props, "act"> & { 
     a.href = `/api/records/${record.id}/export?${new URLSearchParams({ format, note: `${note}`, transcript: `${transcript}`, masked: `${masked}`, sheet: `${sheet}` })}`;
     a.download = "";
     a.click();
-    say("파일로 저장합니다");
     onClose();
   };
   return (
     <Dialog title="내보내기" submit="파일로 저장" busy={!note && !transcript} onSubmit={save} onClose={onClose}>
-      <fieldset className="field">
-        <legend>파일 형식</legend>
-        <div className="choices">
-          {[
-            ["docx", "Word"],
-            ["txt", "텍스트"],
-            ["md", "Markdown"],
-          ].map(([value, name]) => (
-            <label key={value} className="choice">
-              <input type="radio" name="format" checked={format === value} onChange={() => setFormat(value as string)} />
-              <span>{name}</span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      <fieldset className="field">
-        <legend>넣을 것</legend>
+      <Choice
+        name="파일 형식"
+        value={format}
+        options={[
+          ["docx", "Word"],
+          ["txt", "텍스트"],
+          ["md", "Markdown"],
+        ]}
+        onChange={setFormat}
+      />
+      <div className="field">
         <Tick on={note} set={setNote} name={paper ?? "정리"} />
-        {words && <Tick on={transcript} set={setTranscript} name="원문 (줄 번호를 붙입니다)" />}
-      </fieldset>
-      <Tick on={masked} set={setMasked} name="주민등록번호, 전화번호, 카드·계좌번호 가리기" />
-      {note && left > 0 && (
-        <p className="notice">
-          아직 확인하지 않은 줄이 {left}개 있습니다. 파일 앞머리에도 {items.length}줄 중 {items.length - left}줄 확인이라고 적힙니다.
-        </p>
-      )}
-      <p className="quiet small">저장한 파일은 Synopsis의 보호를 받지 않습니다. 내보낸 사실은 접근 기록에 남습니다.</p>
+        {words && <Tick on={transcript} set={setTranscript} name="원문" />}
+        <Tick on={masked} set={setMasked} name="주민등록번호, 전화번호, 카드·계좌번호 가리기" />
+      </div>
+      {note && left > 0 && <p className="state look">확인하지 않은 줄 {left}개</p>}
     </Dialog>
   );
 }
@@ -84,7 +73,6 @@ export interface Person {
 export function ShareDialog({ record, onClose }: Omit<Props, "act">) {
   return (
     <Dialog title="공유" onClose={onClose}>
-      <p className="quiet">고른 사람만 이 기록을 볼 수 있습니다. 관리자도 공유받지 않으면 볼 수 없습니다.</p>
       <People path={`/records/${record.id}/shares`} />
     </Dialog>
   );
@@ -106,21 +94,20 @@ export function People({ path }: { path: string }) {
   const change = (p: Person, to: string) =>
     api.put(path, { user_id: p.id, access: to }).then(() => {
       setAccess((old) => ({ ...old, [p.id]: to }));
-      say(to === "none" ? `${p.name}님과 공유를 끝냈습니다` : `${p.name}님과 공유했습니다`);
+      say(to === "none" ? `${called(p)}님과 공유를 끝냈습니다` : `${called(p)}님과 공유했습니다`);
     }, fail);
+  // Two people of one name are told apart by what they sign in with.
+  const called = (p: Person) => (people?.some((o) => o.id !== p.id && o.name === p.name) ? `${p.name} (${p.login})` : p.name);
   return (
     <>
-      {people?.length === 0 && <p>함께 쓰는 사람이 아직 없습니다. 관리자가 사람을 추가하면 여기에 나옵니다.</p>}
-      <ul className="plain-list">
+      {people?.length === 0 && <p>다른 사용자가 없습니다</p>}
+      <ul>
         {people?.map((p) => (
-          <li key={p.id} className="row" style={{ justifyContent: "space-between", paddingBlock: "0.8rem" }}>
-            <span>
-              {p.name} <span className="quiet small">{p.login}</span>
-            </span>
+          <li key={p.id} className="person">
+            <span>{called(p)}</span>
             <select
-              className="input"
-              style={{ width: "16rem" }}
-              aria-label={`${p.name} 권한`}
+              className="btn"
+              aria-label={`${called(p)} 권한`}
               value={access[p.id] ?? "none"}
               onChange={(e) => change(p, e.target.value)}
             >
@@ -153,8 +140,7 @@ export function FolderDialog({ record, act, onClose }: Props) {
   };
   return (
     <Dialog title="폴더에 넣기" submit="새 폴더에 넣기" cancel="닫기" busy={!name.trim()} onSubmit={make} onClose={onClose}>
-      <p className="quiet">한 기록을 여러 폴더에 넣을 수 있습니다. 함께 쓰는 폴더에 넣으면 그 폴더를 쓰는 사람도 이 기록을 봅니다.</p>
-      <div>
+      <div className="field">
         {folders.map((f) => (
           <Tick
             key={f.id}
@@ -166,7 +152,7 @@ export function FolderDialog({ record, act, onClose }: Props) {
       </div>
       <div className="field">
         <label htmlFor="new-folder">새 폴더</label>
-        <input id="new-folder" className="input" maxLength={60} placeholder="예: 김OO 사건, 3분기 기획" value={name} onChange={(e) => setName(e.target.value)} />
+        <input id="new-folder" className="input" maxLength={60} value={name} onChange={(e) => setName(e.target.value)} />
       </div>
     </Dialog>
   );
@@ -174,7 +160,7 @@ export function FolderDialog({ record, act, onClose }: Props) {
 
 /** Other papers from the same talk. Those for the other side are made only from lines that a person has checked. */
 export function PaperDialog({ record, act, onMade, onClose }: Props & { onMade: (sheet: number) => void }) {
-  const forms = useForms();
+  const { forms } = useShelf();
   const [more, setMore] = useState<Form[]>([]);
   const [chosen, setChosen] = useState("");
   useEffect(() => {
@@ -192,33 +178,21 @@ export function PaperDialog({ record, act, onMade, onClose }: Props & { onMade: 
   };
   return (
     <Dialog title="문서 만들기" submit="만들기" busy={!chosen || (letter && !checked)} onSubmit={make} onClose={onClose}>
-      <fieldset className="field">
-        <legend className="sr">만들 문서</legend>
-        <div className="paper-list">
-          {all.map((f) => (
-            <label key={f.id}>
-              <input type="radio" name="paper" checked={chosen === f.id} onChange={() => setChosen(f.id)} />
-              <span>
-                <strong>{f.name}</strong>
-                <small>{f.about}</small>
-              </span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      {letter && (
-        <p className={checked ? "quiet" : "notice"}>
-          {checked
-            ? `상대가 읽을 글이라, 정리에서 확인한 ${checked}줄로만 씁니다.`
-            : "상대가 읽을 글은 사람이 확인한 줄로만 씁니다. 먼저 정리에서 원문과 맞는 줄을 확인해 주세요."}
-        </p>
-      )}
+      <div className="paper-list" role="radiogroup" aria-label="만들 문서">
+        {all.map((f) => (
+          <label key={f.id} className="tick">
+            <input type="radio" name="paper" checked={chosen === f.id} onChange={() => setChosen(f.id)} />
+            <span>{f.name}</span>
+          </label>
+        ))}
+      </div>
+      {letter && !checked && <p className="state look">상대에게 줄 글은 확인한 줄로만 씁니다. 먼저 정리에서 줄을 확인해 주세요</p>}
     </Dialog>
   );
 }
 
 export function RewriteDialog({ record, act, onClose }: Props) {
-  const forms = useForms();
+  const { forms } = useShelf();
   const [form, setForm] = useState(record.form.id);
   const other = form !== record.form.id;
   const send = async () => {
@@ -239,8 +213,8 @@ export function RewriteDialog({ record, act, onClose }: Props) {
       </div>
       <p>
         {other
-          ? "양식을 바꾸면 지금 정리는 직접 고친 줄까지 모두 사라지고, 원문을 보고 새로 만듭니다."
-          : "원문을 다시 읽고 정리합니다. 직접 쓰거나 고친 줄은 그대로 두고, 나머지 줄은 새로 만듭니다."}
+          ? "직접 고친 줄까지 모두 사라지고 새로 만듭니다."
+          : "직접 쓰거나 고친 줄은 그대로 두고 나머지를 새로 만듭니다."}
       </p>
     </Dialog>
   );
@@ -253,8 +227,8 @@ export function AgainDialog({ record, act, onClose }: Props) {
   };
   return (
     <Dialog title="다시 받아쓰기" submit="다시 받아쓰기" danger onSubmit={send} onClose={onClose}>
-      <HowMany name="again" value={speakers} set={setSpeakers} legend="말하는 사람 수" />
-      <p>음성을 처음부터 다시 듣습니다. 원문과 정리에 직접 고친 내용은 모두 사라집니다.</p>
+      <HowMany value={speakers} set={setSpeakers} />
+      <p>원문과 정리에 직접 고친 내용이 모두 사라집니다.</p>
     </Dialog>
   );
 }
@@ -310,26 +284,25 @@ export function ContinueDialog({ record, act, onClose }: Props) {
   };
   return (
     <Dialog title="이어서 녹음하기" submit="녹음 시작" busy={busy} onSubmit={start} onClose={close}>
-      <p>지금 녹음 뒤에 이어 붙입니다. 원문에서 고친 내용과 화자 이름은 그대로 두고, 녹음을 끝내면 전체를 다시 정리합니다. 직접 쓰거나 고친 줄은 남지만, 확인 표시는 새로 해야 합니다.</p>
+      <p>녹음을 끝내면 전체를 다시 정리합니다. 고친 줄은 남고 확인 표시는 지워집니다.</p>
       <Told told={told} onTold={setTold} missed={missed} box={box} />
-      <HowMany name="continue" value={speakers} set={setSpeakers} legend="말하는 사람 수 (앞부분까지 모두)" />
+      <HowMany value={speakers} set={setSpeakers} />
     </Dialog>
   );
 }
 
-function HowMany({ name, value, set, legend }: { name: string; value: number; set: (n: number) => void; legend: string }) {
+function HowMany({ value, set }: { value: number; set: (n: number) => void }) {
   return (
-    <fieldset className="field">
-      <legend>{legend}</legend>
-      <div className="choices">
+    <label className="field">
+      <span>말하는 사람 수</span>
+      <select className="input" value={value} onChange={(e) => set(Number(e.target.value))}>
         {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
-          <label key={n} className="choice">
-            <input type="radio" name={name} checked={value === n} onChange={() => set(n)} />
-            <span>{n || "모름"}</span>
-          </label>
+          <option key={n} value={n}>
+            {n ? `${n}명` : "모름"}
+          </option>
         ))}
-      </div>
-    </fieldset>
+      </select>
+    </label>
   );
 }
 
@@ -347,15 +320,15 @@ export function ReplaceDialog({ record, act, onClose }: Props) {
       <div className="field">
         <label htmlFor="old">잘못 받아쓴 말</label>
         <input id="old" className="input" autoFocus maxLength={60} value={old} onChange={(e) => setOld(e.target.value)} />
-        <p className="hint" role="status">
-          {old.trim() ? `원문에 ${count}곳 있습니다` : "원문에 적힌 그대로 적어 주세요"}
+        <p className="small dim" role="status">
+          {old.trim() && `${count}곳`}
         </p>
       </div>
       <div className="field">
         <label htmlFor="new">바른 말</label>
         <input id="new" className="input" maxLength={60} value={now} onChange={(e) => setNow(e.target.value)} />
       </div>
-      {old.trim().length > 1 && <Tick on={remember} set={setRemember} name="낱말에 넣어 다음 기록부터 저절로 고치기" />}
+      {old.trim().length > 1 && <Tick on={remember} set={setRemember} name="다음 기록부터 저절로 고치기" />}
     </Dialog>
   );
 }
