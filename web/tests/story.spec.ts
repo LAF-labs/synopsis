@@ -428,6 +428,10 @@ test("everything can be found and opened from the keys @phone", async ({ page })
   await box.fill("금요일까지");
   await expect(page.locator(".ways mark").first()).toHaveText("금요일까지");
   expect(await page.evaluate(() => document.querySelector(".finder")!.scrollWidth <= innerWidth)).toBe(true);
+  // A record can also be found by its note alone, and then it has no spoken line to open at.
+  const spoken = await page.locator(".ways [role=option]").evaluateAll((all) => all.findIndex((w) => w.querySelector(".num + mark, .num ~ mark")));
+  expect(spoken).toBeGreaterThanOrEqual(0);
+  for (let i = 0; i < spoken; i++) await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter"); // to the very words
   await expect(page.locator(".line.lit")).toContainText("금요일까지");
   if (phone) return;
