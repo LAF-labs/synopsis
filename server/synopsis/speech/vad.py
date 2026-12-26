@@ -9,6 +9,7 @@ from ..config import Config
 from .models import model_path
 
 WINDOW = 512
+FINAL_SECONDS, FINAL_SILENCE = 20, 0.3  # how the final pass listens
 
 
 class Ear:
@@ -56,7 +57,11 @@ class Ear:
 
 
 def voiced(cfg: Config, samples: np.ndarray) -> list[tuple[int, int]]:
-    ear = Ear(cfg, max_seconds=20, silence=0.3)
+    ear = Ear(cfg, FINAL_SECONDS, FINAL_SILENCE)
     found = [s for i in range(0, len(samples), RATE * 30) for s in ear.feed(samples[i : i + RATE * 30])]
-    found += ear.finish()
+    return spans(found + ear.finish())
+
+
+def spans(found: list[tuple[int, np.ndarray]]) -> list[tuple[int, int]]:
+    """Start and end in ms."""
     return [(start * 1000 // RATE, (start + len(s)) * 1000 // RATE) for start, s in found]

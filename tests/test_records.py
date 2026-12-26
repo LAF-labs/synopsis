@@ -15,7 +15,7 @@ from starlette.websockets import WebSocketDisconnect
 from synopsis.cli import backup
 from synopsis.companion import Companion
 from synopsis.records import _settled, _split_other, correct
-from synopsis.speech.asr import BATCH, LIVE, QUIET, SECOND, Desk, clean
+from synopsis.speech.asr import AHEAD, BATCH, LIVE, LULL, QUIET, SECOND, Desk, clean
 from synopsis.speech.diarize import go_on_from
 from synopsis.work import checked_lines, transcript_lines
 from synopsis.writer.llm import WriterError
@@ -407,7 +407,7 @@ def test_one_speech_model_does_not_wait_for_the_other(svc, monkeypatch):
     other.join()
 
 
-def test_recordings_take_the_whole_machine_only_while_nobody_records():
+def test_recordings_take_the_whole_machine_only_while_nobody_records(monkeypatch):
     now, most, lock, long = 0, 0, threading.Lock(), threading.Event()
 
     class Engine:
@@ -439,6 +439,21 @@ def test_recordings_take_the_whole_machine_only_while_nobody_records():
     assert desk.submit(np.zeros(16000), ["방금 한 말"], LIVE).result(5)  # does not wait for the piece in hand
     assert not piece.done()
     long.set()
+    assert piece.result(5)
+    desk.recording()
+    assert desk.submit(np.zeros(16000), ["말"], LIVE).result(5)
+    desk._live_at -= 2
+    piece = desk.submit(np.zeros(16000), ["미리"], AHEAD)  # somebody may finish a sentence any moment
+    time.sleep(0.3)
+    assert not piece.running() and not piece.done()
+    desk._live_at -= LULL
+    assert piece.result(5)
+    monkeypatch.setattr("synopsis.speech.asr.SOON", 0)  # captions come late
+    assert desk.submit(np.zeros(16000), ["말"], LIVE).result(5)
+    piece = desk.submit(np.zeros(16000), ["미리"], AHEAD)
+    time.sleep(0.3)
+    assert not piece.running() and not piece.done()
+    desk._live_at -= LULL
     assert piece.result(5)
     desk._sound_at -= QUIET
     assert heard(desk, *[BATCH] * 9) == 3
