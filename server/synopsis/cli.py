@@ -172,7 +172,7 @@ def main() -> None:
     p.add_argument("--proxy", help="앞에 둔 프록시의 주소. 접근 기록에 사용자의 주소가 남습니다")
     p.set_defaults(run=serve)
     p = commands.add_parser("models", help="음성 모델을 내려받습니다 (인터넷 필요)")
-    p.add_argument("names", nargs="*", choices=[*MODELS, []], help=", ".join(MODELS))
+    p.add_argument("names", nargs="*", choices=MODELS, help=", ".join(MODELS))
     p.set_defaults(run=models)
     p = commands.add_parser("cert", help="사내용 HTTPS 인증서를 만듭니다")
     p.add_argument("hosts", nargs="+", help="접속할 이름이나 IP 주소")

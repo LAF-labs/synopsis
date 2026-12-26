@@ -97,9 +97,7 @@ export async function listen(deviceId: string, withCall: boolean): Promise<Sourc
         node.port.postMessage("flush");
       }),
   };
-  node.port.onmessage = (e) => {
-    if (e.data !== "flushed") source.onSound(e.data.samples, e.data.peak);
-  };
+  node.port.onmessage = (e) => source.onSound(e.data.samples, e.data.peak);
   for (const s of streams) for (const t of s.getAudioTracks()) t.onended = () => source.onLost();
   return source;
 }

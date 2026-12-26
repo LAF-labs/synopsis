@@ -124,8 +124,7 @@ class LiveSession:
                 if not future.cancelled() and future.exception():
                     log.error("Live speech failed: %s", type(future.exception()).__name__)
                 return
-            text = future.result()
-            text = correct(text, self._fixes)
+            text = correct(future.result(), self._fixes)
             speaker = None
             if self._follower:
                 speaker = self._follower.speaker_between(begin - self._base_ms, end - self._base_ms)
@@ -149,7 +148,7 @@ class LiveSession:
         self._waiting.append(future)
         future.add_done_callback(done)
 
-    def close(self) -> int:
+    def close(self) -> None:
         """Stop. What was not written down yet is left to the final pass."""
         with self._lock:
             if not self.closed:
@@ -159,4 +158,3 @@ class LiveSession:
                     future.cancel()
                 self._file.sync()
                 self._file.close()
-            return self._base_ms

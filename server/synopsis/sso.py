@@ -70,8 +70,12 @@ def new_secret() -> str:
     return secrets.token_urlsafe(32)
 
 
+def _hashed(text: str) -> str:
+    return base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest()).rstrip(b"=").decode()
+
+
 def derived(secret: str, use: str) -> str:
-    return base64.urlsafe_b64encode(hashlib.sha256(f"{use}:{secret}".encode()).digest()).rstrip(b"=").decode()
+    return _hashed(f"{use}:{secret}")
 
 
 class Sso:
@@ -167,7 +171,7 @@ class Sso:
             "scope": self._scopes,
             "state": derived(secret, "state"),
             "nonce": derived(secret, "nonce"),
-            "code_challenge": _challenge(secret),
+            "code_challenge": _hashed(derived(secret, "verifier")),
             "code_challenge_method": "S256",
         }
         if afresh:
@@ -251,15 +255,6 @@ class Sso:
         except SsoError as e:
             return str(e)
         return None
-
-
-def make_sso(cfg: Config) -> Sso | None:
-    return Sso(cfg) if cfg.oidc_issuer else None
-
-
-def _challenge(secret: str) -> str:
-    digest = hashlib.sha256(derived(secret, "verifier").encode()).digest()
-    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
 def _with(url: str, asked: dict[str, str]) -> str:

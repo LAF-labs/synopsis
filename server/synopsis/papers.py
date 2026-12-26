@@ -11,6 +11,7 @@ import contextlib
 import io
 import os
 import re
+import resource
 import subprocess
 import sys
 import threading
@@ -52,7 +53,7 @@ def read(data: bytes) -> Paper:
     if data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
         # Word wraps a locked docx in the container of the old format
         raise PaperError(LOCKED if "EncryptedPackage".encode("utf-16-le") in data else OLD)
-    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "PYTHONPATH", "LANG", "SYSTEMROOT")}
+    keep = {k: v for k, v in os.environ.items() if k in ("PATH", "PYTHONPATH", "LANG")}
     with subprocess.Popen(
         [sys.executable, "-m", "synopsis.papers"],
         stdin=subprocess.PIPE,
@@ -335,10 +336,6 @@ def _plain(data: bytes) -> Iterator[str]:
 
 
 def _limits() -> None:
-    try:
-        import resource
-    except ImportError:  # Windows
-        return
     resource.setrlimit(resource.RLIMIT_CPU, (SECONDS, SECONDS))
     if sys.platform == "linux":  # macOS does not support it
         resource.setrlimit(resource.RLIMIT_AS, (MEMORY, MEMORY))

@@ -571,7 +571,6 @@ test("a paper tells beforehand what the talk is about @phone", async ({ page }) 
   await expect(page.getByText("읽는 중")).toBeVisible();
   await expect(page.getByRole("button", { name: "녹음 시작" })).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.screenshot({ path: `test-results/paper-${test.info().project.name}.png`, fullPage: true });
 });
 
 test("a talk in two languages", async ({ page }) => {

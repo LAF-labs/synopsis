@@ -6,7 +6,6 @@
   border: 0;
   border-radius: var(--radius);
   background: none;
-  font: inherit;
   text-overflow: ellipsis;
 }
 .titled:not(:read-only):hover {
@@ -113,10 +112,6 @@
 .papers > .push {
   display: flex;
   margin-inline-start: auto;
-}
-.papers .push .btn {
-  width: var(--control);
-  padding: 0;
 }
 
 /* ---- what was written. Gray until a person has checked it. */
@@ -568,7 +563,7 @@
   .record .duo > [data-off] {
     display: none;
   }
-  .record .duo > .talk {
+  .duo > .talk {
     border: 0;
   }
   .papers {
@@ -576,9 +571,6 @@
   }
   .booth > .duo {
     grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
-  }
-  .booth .duo > .talk {
-    border: 0;
   }
   .booth .duo > .note {
     max-height: 38dvh;
@@ -615,7 +607,6 @@
   .bar .btn,
   .bar .push,
   .talk,
-  .papers,
   .player,
   .checkbar,
   .ask,

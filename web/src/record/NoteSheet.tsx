@@ -34,7 +34,7 @@ export function Papers({ record, locked, sheet, asking, askable, onSheet, onAsk,
         </button>
       ))}
       {askable && (
-        <button type="button" className="asks" aria-label="이 대화에 묻기" aria-pressed={asking} onClick={onAsk}>
+        <button type="button" aria-label="이 대화에 묻기" aria-pressed={asking} onClick={onAsk}>
           묻기
         </button>
       )}
@@ -67,8 +67,7 @@ export function Papers({ record, locked, sheet, asking, askable, onSheet, onAsk,
 
 /** What was made of the talk. Every line can be traced, and a person signs off each one. */
 export function NoteSheet({ record, locked, sheet, lit, onPick, onPlay, act }: Props) {
-  const { id } = record;
-  const base = `/records/${id}`;
+  const base = `/records/${record.id}`;
   const other = record.sheets.find((s) => s.id === sheet);
   const { form, gist } = other ?? record;
   const items = record.items.filter((i) => i.sheet === sheet);
@@ -118,7 +117,7 @@ export function NoteSheet({ record, locked, sheet, lit, onPick, onPlay, act }: P
           </span>
           {doubts > 0 && <span className="state look">꼭 볼 줄 {doubts}</span>}
           {!locked && easy > 0 && (
-            <button type="button" className="btn" onClick={() => act(api.post(`/records/${id}/check-all?sheet=${sheet}`))}>
+            <button type="button" className="btn" onClick={() => act(api.post(`${base}/check-all?sheet=${sheet}`))}>
               나머지 {easy}줄 확인
             </button>
           )}

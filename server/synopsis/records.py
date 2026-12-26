@@ -64,6 +64,10 @@ def correct(text: str, fixes: dict[str, str]) -> str:
     return re.sub("|".join(map(re.escape, known)), lambda m: fixes.get(m[0], m[0]), text)
 
 
+def _like(word: str) -> str:
+    return "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
+
+
 def _split_other(other: str | None, head: str, tail: str) -> tuple[str | None, str | None]:
     """What the other model heard, for each half of an utterance that is cut in two."""
     if not other:
@@ -168,7 +172,7 @@ class Store:
             args.append(folder)
         words = query.split()
         for word in words:
-            like = "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
+            like = _like(word)
             where += (
                 f" AND ((({WORDS} OR r.titled OR NOT r.unsaid) AND r.title LIKE ? ESCAPE '\\')"
                 f" OR (({WORDS} OR NOT r.unsaid) AND r.gist LIKE ? ESCAPE '\\')"
@@ -217,7 +221,7 @@ class Store:
         return [int(best[i]) if grid[:, i].max() > 0.15 else 0 for i in range(bins)]
 
     def _hit(self, record_id: str, word: str) -> dict[str, Any] | None:
-        like = "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
+        like = _like(word)
         return self.db.one(
             "SELECT id, start_ms, text FROM utterances WHERE record_id = ?"
             " AND (text LIKE ? ESCAPE '\\' OR translated LIKE ? ESCAPE '\\') ORDER BY start_ms LIMIT 1",

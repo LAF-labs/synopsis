@@ -35,9 +35,8 @@ from synopsis.writer.notes import (
 
 
 @pytest.fixture(autouse=True)
-def fresh_config():
-    yield
-    config.reset()
+def fresh_config(monkeypatch):
+    monkeypatch.setattr(config, "_config", None)
 
 
 @pytest.mark.parametrize(
@@ -58,7 +57,6 @@ ROOT = Path(__file__).parent.parent
 
 def test_public_servers_need_a_decision(monkeypatch):
     monkeypatch.setenv("SYNOPSIS_ALLOW_PUBLIC_MODELS", "1")
-    config.reset()
     assert netguard.require_private("https://8.8.8.8/v1")
 
 

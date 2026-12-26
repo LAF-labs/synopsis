@@ -2,7 +2,6 @@ import { useState } from "react";
 import { api } from "../api";
 import { Dialog } from "../parts/Dialog";
 import { fail, say } from "../parts/toast";
-import { People } from "../record/dialogs";
 import { go } from "../router";
 import type { Folder } from "../types";
 
@@ -48,14 +47,6 @@ export function FolderForm({ folder, onDone, onClose }: { folder?: Folder; onDon
           폴더 없애기
         </button>
       )}
-    </Dialog>
-  );
-}
-
-export function FolderPeople({ folder, onClose }: { folder: Folder; onClose: () => void }) {
-  return (
-    <Dialog title={`‘${folder.name}’ 함께 쓰기`} onClose={onClose}>
-      <People path={`/folders/${folder.id}/members`} />
     </Dialog>
   );
 }

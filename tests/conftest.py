@@ -2,6 +2,7 @@ import io
 import sys
 import time
 import wave
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -76,13 +77,23 @@ def start(client, template="meeting", **extra) -> str:
     return r.json()["id"]
 
 
+def until(true: Callable[[], object]) -> None:
+    end = time.monotonic() + 10
+    while not true():
+        assert time.monotonic() < end, "it did not come to that"
+        time.sleep(0.02)
+
+
 def settle(client, record_id: str) -> dict:
-    for _ in range(200):
-        state = client.get(f"/api/records/{record_id}/status").json()
-        if state["status"] in ("ready", "failed"):
-            return client.get(f"/api/records/{record_id}").json()
-        time.sleep(0.05)
-    raise AssertionError(f"still {state}")
+    until(lambda: client.get(f"/api/records/{record_id}/status").json()["status"] in ("ready", "failed"))
+    return client.get(f"/api/records/{record_id}").json()
+
+
+def done(client, record_id: str) -> dict:
+    """The record once nothing about it is being written any more."""
+    settle(client, record_id)
+    until(lambda: not client.get(f"/api/records/{record_id}").json()["pending"])
+    return client.get(f"/api/records/{record_id}").json()
 
 
 @pytest.fixture

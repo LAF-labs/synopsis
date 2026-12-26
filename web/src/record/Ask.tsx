@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { Composer } from "../parts/Composer";
 import { Icon } from "../parts/Icon";
-import { Question } from "../pages/Ask";
 import type { Answer } from "../types";
 
 const IDEAS: Record<string, string[]> = {
@@ -12,8 +12,8 @@ const IDEAS: Record<string, string[]> = {
 export const ideas = (form: string) => IDEAS[form] ?? ["가장 중요한 이야기는?", "하기로 약속한 일은?", "걱정하거나 바라는 것은?"];
 
 /** Questions about one talk. The answers use only what was said, and show where. */
-export function AskBox({ ideas = [], answers, onAsk, onPick, onDelete }: {
-  ideas?: string[];
+export function AskBox({ ideas, answers, onAsk, onPick, onDelete }: {
+  ideas: string[];
   answers: Answer[];
   onAsk: (question: string) => Promise<boolean>;
   onPick: (cites: number[]) => void;
@@ -82,7 +82,7 @@ export function AskBox({ ideas = [], answers, onAsk, onPick, onDelete }: {
             ))}
           </div>
         )}
-        <Question value={question} set={setQuestion} onSend={send} busy={!!busy} />
+        <Composer name="질문" action="묻기" value={question} set={setQuestion} onSend={send} busy={!!busy} />
       </div>
     </section>
   );

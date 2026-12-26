@@ -1,7 +1,7 @@
 # 함께 만들기
 
 ```bash
-python3.12 -m venv .venv && .venv/bin/pip install -e . pytest ruff soundfile scipy
+python3.12 -m venv .venv && .venv/bin/pip install -e . pytest ruff scipy
 .venv/bin/pytest                        # 서버. 모델이 없어도 됩니다
 .venv/bin/ruff check . && .venv/bin/ruff format .
 cd web && npm ci && npm run build && npx playwright install chromium && npm test

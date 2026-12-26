@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from conftest import settle, start, tone, wav
+from conftest import done, settle, start, tone, until, wav
 from docx import Document
 from starlette.websockets import WebSocketDisconnect
 from synopsis.cli import backup
@@ -175,10 +175,7 @@ def test_live_recording_resumes_without_gaps_or_repeats(boss, svc):
         assert send(ws, 0, sound[:half]) == half
         assert send(ws, 0, sound[:half]) == half  # sent twice
         assert send(ws, half + 64_000, sound[:64]) == half  # a gap is refused
-    for _ in range(50):
-        if boss.get(f"/api/records/{rid}/status").json()["status"] == "paused":
-            break
-        time.sleep(0.02)
+    until(lambda: boss.get(f"/api/records/{rid}/status").json()["status"] == "paused")
     boss.post(f"/api/records/{rid}/notes", json={"kind": "memo", "at_ms": 1000, "text": "가격이 중요함"})
     assert boss.post(f"/api/records/{rid}/finish", json={"bytes": len(sound)}).status_code == 409
     with boss.websocket_connect(url) as ws:
@@ -661,7 +658,6 @@ def test_export_name_and_consent(boss):
     assert r.status_code == 422 and "녹음" in r.json()["detail"]
     boss.patch("/api/admin/settings", json={"consent_required": False})
     assert boss.post("/api/records", json={"template_id": "clinic"}).status_code == 200
-    assert re.match(r".+", r.text)
 
 
 def test_naming_a_speaker_changes_the_note_too(boss, record):
@@ -675,7 +671,7 @@ def test_naming_a_speaker_changes_the_note_too(boss, record):
 def test_words_left_out_are_not_in_what_goes_out(boss, svc, record):
     rid = record["id"]
     sheet = boss.post(f"/api/records/{rid}/sheets", json={"template_id": "clinic"}).json()["id"]
-    wait_for_papers(boss, rid)
+    done(boss, rid)
 
     def outside() -> str:
         """Files, other programs, and what the model reads to answer across records."""
@@ -710,19 +706,10 @@ def test_a_checked_line_whose_words_were_left_out_is_not_in_a_letter(boss, svc, 
     assert not checked_lines(svc.store, rid)[0]
 
 
-def wait_for_papers(client, rid: str) -> dict:
-    for _ in range(200):
-        record = client.get(f"/api/records/{rid}").json()
-        if not record["pending"]:
-            return record
-        time.sleep(0.05)
-    raise AssertionError(record["pending"])
-
-
 @pytest.mark.parametrize("change", ["words", "hidden", "name", "check", "nothing"])
 def test_a_paper_written_from_older_words_says_so(boss, svc, record, change):
     rid, line = record["id"], f"/api/records/{record['id']}/utterances/{record['utterances'][2]['id']}"
-    wait_for_papers(boss, rid)
+    done(boss, rid)
     svc.writer.hold.clear()
     boss.post(f"/api/records/{rid}/sheets", json={"template_id": "clinic"})
     asked = len(svc.writer.systems)
@@ -738,7 +725,7 @@ def test_a_paper_written_from_older_words_says_so(boss, svc, record, change):
     elif change == "check":  # only letters are written from checked lines
         boss.patch(f"/api/records/{rid}/items/{record['items'][0]['id']}", json={"checked": True})
     svc.writer.hold.set()
-    paper = wait_for_papers(boss, rid)["sheets"][0]
+    paper = done(boss, rid)["sheets"][0]
     assert len(svc.writer.systems) > asked and paper["gist"]
     assert (paper["stale"], paper["unsaid"]) == (int(change in ("words", "hidden", "name")), int(change == "hidden"))
 
@@ -779,11 +766,8 @@ def test_words_left_out_do_not_reach_the_model(boss, svc, record):
 
 def heard_twice(client, record_id: str) -> dict:
     """The record once the second listening is over."""
-    for _ in range(200):
-        if "listen" not in client.get(f"/api/records/{record_id}/status").json()["pending"]:
-            return client.get(f"/api/records/{record_id}").json()
-        time.sleep(0.05)
-    raise AssertionError("still listening")
+    until(lambda: "listen" not in client.get(f"/api/records/{record_id}/status").json()["pending"])
+    return client.get(f"/api/records/{record_id}").json()
 
 
 def test_a_number_heard_differently_the_second_time_is_flagged(svc, boss, join):
@@ -873,10 +857,7 @@ def test_people_take_turns(svc, boss, join):
         boss.post(f"/api/records/{rid}/upload", content=wav(3))
     other = start(kim)
     kim.post(f"/api/records/{other}/upload", content=wav(3))
-    for _ in range(100):  # until the first is in hand
-        if svc.workers._now.get("speech"):
-            break
-        time.sleep(0.02)
+    until(lambda: svc.workers._now.get("speech"))  # the first is in hand
     ahead = [boss.get(f"/api/records/{rid}/status").json()["ahead"] for rid in mine]
     assert ahead[1:] == [2, 3, 4]
     assert kim.get(f"/api/records/{other}/status").json()["ahead"] == 1

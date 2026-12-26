@@ -16,10 +16,10 @@ from .api.deps import Services, same_origin
 from .auth import Brake
 from .config import Config, config
 from .db import Database
-from .directory import make_directory
+from .directory import Directory
 from .records import NEW, PAUSED, READY, RECORDING, REOPENING, NotFound, Store
 from .speech.asr import Desk
-from .sso import make_sso
+from .sso import Sso
 from .vault import Vault
 from .work import Workers
 from .writer.llm import Writer, WriterError
@@ -46,7 +46,8 @@ def build_services(cfg: Config) -> Services:
     db = Database(cfg.data_dir / "synopsis.db", vault.database_key())
     store = Store(cfg, db, vault)
     desk, writer = Desk(cfg), Writer(cfg)
-    directory, sso = make_directory(cfg), make_sso(cfg)
+    directory = Directory(cfg) if cfg.ldap_url else None
+    sso = Sso(cfg) if cfg.oidc_issuer else None
     return Services(cfg, db, store, desk, writer, Workers(store, desk, writer, directory, sso), Brake(), directory, sso)
 
 

@@ -101,65 +101,63 @@ export function Finder({ onClose }: { onClose: () => void }) {
       }}
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="inside">
-        <div className="bar">
-          <Icon name="search" />
-          <input
-            type="search"
-            autoFocus
-            role="combobox"
-            aria-expanded="true"
-            aria-controls="ways"
-            aria-activedescendant={all.length ? `way${now}` : undefined}
-            aria-label="찾을 말"
-            placeholder="찾기"
-            maxLength={100}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing) return;
-              if (e.key === "ArrowDown") move(1);
-              else if (e.key === "ArrowUp") move(-1);
-              else if (e.key === "Enter") {
-                // What is on the screen may still belong to the letters before.
-                if (found?.query === q) take(all[now]);
-              } else return;
-              e.preventDefault();
-            }}
-          />
-          <button type="button" className="btn icon" aria-label="닫기" onClick={onClose}>
-            <Icon name="close" />
-          </button>
-        </div>
-        <div id="ways" role="listbox" aria-label="찾은 것" className="ways">
-          {groups.map(
-            ([name, ways]) =>
-              ways.length > 0 && (
-                <div key={name} role="group" aria-label={name}>
-                  <h3 className="small dim">{name}</h3>
-                  {ways.map((w) => {
-                    n++;
-                    const i = n;
-                    return (
-                      <div
-                        key={w.key}
-                        id={`way${i}`}
-                        role="option"
-                        aria-selected={i === now}
-                        onPointerMove={(e) => i !== now && (e.movementX || e.movementY) && setAt(i)} // moved itself, not the list under it
-                        onClick={() => take(w)}
-                      >
-                        <Icon name={w.icon} />
-                        <span>{w.name}</span>
-                        {w.more && <span className="small dim">{w.more}</span>}
-                      </div>
-                    );
-                  })}
-                </div>
-              ),
-          )}
-          {q && found?.query === q && !records.length && <p className="none dim">기록 없음</p>}
-        </div>
+      <div className="bar">
+        <Icon name="search" />
+        <input
+          type="search"
+          autoFocus
+          role="combobox"
+          aria-expanded="true"
+          aria-controls="ways"
+          aria-activedescendant={all.length ? `way${now}` : undefined}
+          aria-label="찾을 말"
+          placeholder="찾기"
+          maxLength={100}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "ArrowDown") move(1);
+            else if (e.key === "ArrowUp") move(-1);
+            else if (e.key === "Enter") {
+              // What is on the screen may still belong to the letters before.
+              if (found?.query === q) take(all[now]);
+            } else return;
+            e.preventDefault();
+          }}
+        />
+        <button type="button" className="btn icon" aria-label="닫기" onClick={onClose}>
+          <Icon name="close" />
+        </button>
+      </div>
+      <div id="ways" role="listbox" aria-label="찾은 것" className="ways">
+        {groups.map(
+          ([name, ways]) =>
+            ways.length > 0 && (
+              <div key={name} role="group" aria-label={name}>
+                <h3 className="small dim">{name}</h3>
+                {ways.map((w) => {
+                  n++;
+                  const i = n;
+                  return (
+                    <div
+                      key={w.key}
+                      id={`way${i}`}
+                      role="option"
+                      aria-selected={i === now}
+                      onPointerMove={(e) => i !== now && (e.movementX || e.movementY) && setAt(i)} // moved itself, not the list under it
+                      onClick={() => take(w)}
+                    >
+                      <Icon name={w.icon} />
+                      <span>{w.name}</span>
+                      {w.more && <span className="small dim">{w.more}</span>}
+                    </div>
+                  );
+                })}
+              </div>
+            ),
+        )}
+        {q && found?.query === q && !records.length && <p className="none dim">기록 없음</p>}
       </div>
     </dialog>
   );
