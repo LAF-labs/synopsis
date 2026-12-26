@@ -8,6 +8,7 @@ Only the writing is spared. The sound stays, and where there is any doubt the wo
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -21,10 +22,12 @@ BLOCK = 2000  # frames that are searched for at a time
 PIECE = 60_000  # frames that are searched through at a time
 CHECK = 150  # frames that have to agree around a moment before it counts as heard before
 ALIKE = 0.7
-GAP = 300  # between two such moments that lie the same distance back, this much is the same too
+NEARLY = 0.5  # enough between two such moments that lie the same distance back
+GAP = 300  # and no further apart than this
 LEAST = 100  # shorter than this is chance: people say the same few words twice
 IN_ALL = 300  # and so is a distance at which less than this agrees
 EDGE_MS = 300  # two microphones do not agree to the millisecond on where speech begins
+WORD_MS = 500  # speech shorter than this at a place where the two differ is no word of its own
 
 Echo = tuple[int, int, int]  # start, end, and how far before it the same was heard, all in ms
 
@@ -74,6 +77,8 @@ def heard_before(sound: np.ndarray, start_ms: int, end_ms: int) -> list[Echo]:
         return []
     size = 1 << int(np.ceil(np.log2(PIECE + BLOCK)))
     pieces = [np.fft.rfft(old[a : a + PIECE + BLOCK], size, axis=0) for a in range(0, len(old), PIECE)]
+    step = STEP_MS * per_ms
+    level = np.sqrt((sound[start_ms * per_ms :][: len(new) * step].reshape(-1, step) ** 2).mean(axis=1))
     found = np.zeros(len(new), int)  # how far back, 0 for sound that is new
     for a in range(0, len(new), BLOCK // 2):
         block = new[a : a + BLOCK]
@@ -90,13 +95,17 @@ def heard_before(sound: np.ndarray, start_ms: int, end_ms: int) -> list[Echo]:
         near = slice(max(0, a - CHECK), a + BLOCK + CHECK)
         if (_agree(new[near], old, back - near.start) >= ALIKE).sum() < LEAST:
             continue
-        same = np.flatnonzero(_agree(new, old, back) >= ALIKE)
-        if len(same) < IN_ALL:
-            continue
-        for run in np.split(same, np.flatnonzero(np.diff(same) > GAP) + 1):
-            if len(run) >= LEAST:
-                part = found[run[0] : run[-1] + 1]
-                part[part == 0] = back
+        agree = _agree(new, old, back)
+        same = np.flatnonzero(agree >= ALIKE)
+        runs = [run for run in np.split(same, np.flatnonzero(np.diff(same) > GAP) + 1) if len(run) >= LEAST]
+        if sum(map(len, runs)) >= IN_ALL:
+            for run in runs:
+                part = np.arange(run[0], run[-1] + 1)
+                loud = level[part] > np.median(level[run]) / 3
+                for some in np.split(part, np.flatnonzero(np.diff(agree[part] >= NEARLY)) + 1):
+                    # Something else is said here while the rest is alike: another person, close to this microphone
+                    if agree[some[0]] >= NEARLY or loud[some - run[0]].sum() * STEP_MS < WORD_MS:
+                        found[some[found[some] == 0]] = back
     edges = np.flatnonzero(np.diff(found)) + 1
     return [
         (start_ms + int(a) * STEP_MS, start_ms + int(b) * STEP_MS, int(found[a]) * STEP_MS)
@@ -113,24 +122,47 @@ def silence(floor: np.ndarray, echoes: Sequence[Echo]) -> np.ndarray:
     return out
 
 
-def missed(floor: np.ndarray, echoes: Sequence[Echo], written: Iterable[tuple[int, int]]) -> np.ndarray:
-    """The speaker map of only that which was heard before, but of which nothing was written there."""
-    out = np.full_like(floor, -1)
-    there = np.zeros(len(floor), bool)
-    for start, end in written:
-        there[max(0, start - EDGE_MS) // FRAME_MS : (end + EDGE_MS) // FRAME_MS + 1] = True
-    for start, end, back in echoes:
-        at = np.arange(start // FRAME_MS, min(len(floor), end // FRAME_MS))
-        known = there[at - back // FRAME_MS]
-        out[at[~known]] = floor[at[~known]]
-        there[at[known]] = True  # a third page may have heard it too
+def whole(floor: np.ndarray, echoes: Sequence[Echo]) -> list[Echo]:
+    """Only up to where nobody speaks, or another begins: words that were heard before in part are written whole."""
+    turns = np.concatenate([[0], np.flatnonzero(np.diff(floor)) + 1, [len(floor)]])
+    heard = silence(np.zeros(len(floor), np.int8), echoes) < 0
+    edges = np.flatnonzero(np.diff(np.concatenate([[False], heard, [False]])))
+    out = []
+    for a, b in zip(edges[::2], edges[1::2], strict=True):
+        if floor[a] >= 0:
+            a = turns[np.searchsorted(turns, a)]
+        if floor[b - 1] >= 0:
+            b = turns[np.searchsorted(turns, b, "right") - 1]
+        cut = [(max(start, int(a) * FRAME_MS), min(end, int(b) * FRAME_MS), back) for start, end, back in echoes]
+        out += [echo for echo in cut if echo[0] < echo[1]]
     return out
 
 
-def first_time(ms: int, echoes: Sequence[Echo]) -> int:
-    """How far before `ms` the same moment was recorded first."""
-    total = 0
+def mark(there: np.ndarray, lines: Iterable[Sequence[Any]]) -> None:
+    """Note where something is written: lines begin with their start and end."""
+    for start, end, *_ in lines:
+        there[max(0, start - EDGE_MS) // FRAME_MS : (end + EDGE_MS) // FRAME_MS + 1] = True
+
+
+def missed(floor: np.ndarray, echoes: Sequence[Echo], there: np.ndarray) -> np.ndarray:
+    """The speaker map of only that which was heard before, but of which nothing was written there."""
+    out = np.full_like(floor, -1)
+    for start, end, back in echoes:
+        at = np.arange(start // FRAME_MS, min(len(floor), end // FRAME_MS))
+        known = there[at - back // FRAME_MS]
+        there[at[known]] = True  # a third page may have heard it too
+        for turn in np.split(at, np.flatnonzero(np.diff(floor[at])) + 1):
+            new = turn[~there[turn]]
+            # The last sound of a word that is written there is not a word of its own
+            if len(new) == len(turn) or len(new) * FRAME_MS >= WORD_MS:
+                out[new] = floor[new]
+    return out
+
+
+def distances(ms: int, echoes: Sequence[Echo]) -> list[int]:
+    """How far before `ms` the same moment was recorded already, nearest first."""
+    out = [0]
     for start, end, back in reversed(echoes):
-        if start <= ms - total < end:
-            total += back
-    return total
+        if start <= ms - out[-1] < end:
+            out.append(out[-1] + back)
+    return out[1:]

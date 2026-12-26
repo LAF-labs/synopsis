@@ -20,7 +20,7 @@ from .audio import MP3_PER_MS, RATE, AudioError, decode, encode_mp3, noisy, to_f
 from .db import Database, dumps, now
 from .directory import Directory, sign_out_gone
 from .records import FAILED, PAUSED, READY, SILENCE, WORKING, Store, correct, untitled
-from .speech.again import first_time, heard_before, missed, silence
+from .speech.again import Echo, distances, heard_before, mark, missed, silence, whole
 from .speech.asr import SECOND, Desk
 from .speech.diarize import FRAME_MS, Turn, frame_energy, go_on_from, make_diarizer, segments, speech_map
 from .speech.vad import voiced
@@ -35,6 +35,7 @@ log = logging.getLogger("synopsis")
 UNCHECKED = "정리에서 확인한 줄이 없습니다. 상대에게 줄 문서는 사람이 확인한 줄로만 만듭니다."
 REST = 10  # seconds before a queue goes on after trouble
 PAD_MS = 120  # the ends of words are easily cut off
+MARK_MS = 6000  # a mark is pressed a moment after the words that prompted it
 
 
 def speaker_label(index: int | None, names: dict[int, str]) -> str:
@@ -87,8 +88,7 @@ def transcript_lines(store: Store, record_id: str, guesses: bool = True) -> tupl
     flags = [
         r["at_ms"] for r in store.db.all("SELECT at_ms FROM notes WHERE record_id = ? AND kind = 'flag'", record_id)
     ]
-    # A mark is pressed a moment after the words that prompted it.
-    marked = [any(r["start_ms"] <= f <= r["end_ms"] + 6000 for f in flags) for r in rows]
+    marked = [any(r["start_ms"] <= f <= r["end_ms"] + MARK_MS for f in flags) for r in rows]
     lines = [
         Line(n, speaker_label(r["speaker"], names), _words(r), m)
         for n, (r, m) in enumerate(zip(rows, marked, strict=True), 1)
@@ -330,12 +330,12 @@ class Workers:
                 [(u["start_ms"], u["end_ms"], u["speaker"]) for u in told if u["speaker"] is not None],
             )
             floor[: joined // FRAME_MS] = -1
-        echoes = [
-            echo
+        again = [
+            whole(floor, heard_before(sound, part["start_ms"], min(part["end_ms"], length_ms)))
             for part in store.db.all("SELECT start_ms, end_ms FROM carried WHERE record_id = ? ORDER BY start_ms", rid)
             if joined <= part["start_ms"] < length_ms
-            for echo in heard_before(sound, part["start_ms"], min(part["end_ms"], length_ms))
         ]
+        echoes = list(itertools.chain(*again))
         taken = store.db.value("SELECT max(idx) FROM speakers WHERE record_id = ?", rid) if joined else None
         energy = frame_energy(sound)
 
@@ -359,9 +359,13 @@ class Workers:
             return out
 
         said = write_down(silence(floor, echoes), report)
-        if echoes:  # what one page heard too faintly to be written down, the other may have heard well
-            there = [(start, end) for start, end, *_ in said] + [(u["start_ms"], u["end_ms"]) for u in told]
-            said = sorted(said + write_down(missed(floor, echoes, there), lambda _: None))
+        there = np.zeros(len(floor), bool)
+        mark(there, said)
+        mark(there, [(u["start_ms"], u["end_ms"]) for u in told])
+        for some in again:  # what one page heard too faintly to be written down, the next may have heard well
+            more = write_down(missed(floor, some, there), lambda _: None)
+            mark(there, more)
+            said = sorted(said + more)
         rows, order = [], dict(known)
         new = itertools.count(0 if taken is None else taken + 1)
         for start, end, speaker, text in said:
@@ -396,10 +400,8 @@ class Workers:
             con.executemany(
                 "INSERT OR IGNORE INTO speakers (record_id, idx) VALUES (?,?)", [(rid, i) for i in {r[3] for r in rows}]
             )
-            for old, (start, end) in before.items():
-                shift = first_time((start + end) // 2, echoes)
-                before[old] = (start - shift, end - shift)
-            self._cite_anew(con, rid, before)
+            self._cite_anew(con, rid, before, echoes)
+            self._flag_anew(con, rid, echoes)
             con.execute(
                 "UPDATE records SET audio = 'kept', stale = 0, gist = iif(?, gist, ''),"
                 " continued_at = iif(?, ?, continued_at), noisy = iif(?, max(noisy, ?), ?), joined_ms = 0 WHERE id = ?",
@@ -485,23 +487,39 @@ class Workers:
                 store.heard_again(rid, row, correct(again, fixes) or SILENCE)
         return None
 
-    def _cite_anew(self, con: Any, rid: str, before: dict[int, tuple[int, int]]) -> None:
+    def _cite_anew(self, con: Any, rid: str, before: dict[int, tuple[int, int]], echoes: list[Echo]) -> None:
         """Answers given earlier, often while recording, point to words that now have other numbers."""
         after = self.store.db.all("SELECT id, start_ms, end_ms FROM utterances WHERE record_id = ?", rid)
 
         def same(old: int) -> list[int]:
             if old not in before:
                 return [old] if any(u["id"] == old for u in after) else []
-            a, b = before[old]
-            shared = {u["id"]: min(b, u["end_ms"]) - max(a, u["start_ms"]) for u in after}
-            shortest = {u["id"]: min(b - a, u["end_ms"] - u["start_ms"]) for u in after}
-            return [i for i, ms in shared.items() if ms > 0 and ms * 2 >= shortest[i]]
+            for back in (0, *distances(sum(before[old]) // 2, echoes)):  # or where the same words are written
+                a, b = (ms - back for ms in before[old])
+                shared = {u["id"]: min(b, u["end_ms"]) - max(a, u["start_ms"]) for u in after}
+                shortest = {u["id"]: min(b - a, u["end_ms"] - u["start_ms"]) for u in after}
+                if found := [i for i, ms in shared.items() if ms > 0 and ms * 2 >= shortest[i]]:
+                    return found
+            return []
 
         for q in self.store.db.all("SELECT id, answer FROM questions WHERE record_id = ?", rid):
             answer = json.loads(q["answer"])
             for line in answer:
                 line["cites"] = sorted({new for old in line["cites"] for new in same(old)})
             con.execute("UPDATE questions SET answer = ? WHERE id = ?", (dumps(answer), q["id"]))
+
+    def _flag_anew(self, con: Any, rid: str, echoes: list[Echo]) -> None:
+        """A mark is for the words just before it. If they are written where they were heard first, it goes there."""
+        rows = self.store.db.all("SELECT start_ms, end_ms FROM utterances WHERE record_id = ?", rid)
+        marks = self.store.db.all("SELECT id, at_ms FROM notes WHERE record_id = ? AND kind = 'flag'", rid)
+        for flag in marks if echoes else ():
+            ways = [flag["at_ms"]]  # as it is, or as far back as what was said within the last seconds
+            for before in range(0, MARK_MS, 500):
+                ways += [flag["at_ms"] - back for back in distances(flag["at_ms"] - before, echoes)]
+            for at in ways:
+                if any(r["start_ms"] <= at <= r["end_ms"] + MARK_MS for r in rows):
+                    con.execute("UPDATE notes SET at_ms = ? WHERE id = ?", (at, flag["id"]))
+                    break
 
     # ---- transcript to note
 
@@ -519,7 +537,7 @@ class Workers:
             con.execute(
                 "UPDATE records SET gist = ?, stale = 0, status = ?, step = '', progress = 1, error = '',"
                 " title = CASE WHEN titled = 1 THEN title WHEN ? != '' THEN ? WHEN unsaid = 1 THEN ? ELSE title END,"
-                " updated_at = ? WHERE id = ?",
+                " unsaid = 0, updated_at = ? WHERE id = ?",
                 (note.gist, READY, note.title, note.title, untitled(form), now(), rid),
             )
 

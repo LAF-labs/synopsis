@@ -221,6 +221,8 @@ def test_what_was_left_out_is_known_even_after_the_version_before(boss, svc, rec
     assert unsaid() == [1, 1]
     svc.db.run("UPDATE records SET stale = 0, status = 'ready' WHERE id = ?", rid)
     svc.db.run("UPDATE sheets SET stale = 0")
+    assert unsaid() == [1, 0]  # that version keeps the title when the model gives none
+    svc.db.run("UPDATE records SET stale = 0, title = '다른 제목' WHERE id = ?", rid)
     assert unsaid() == [0, 0]
 
 
