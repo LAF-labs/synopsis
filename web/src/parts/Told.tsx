@@ -11,8 +11,7 @@ interface Props {
 export function Told({ told, onTold, missed, box }: Props) {
   const problem = useId();
   return (
-    <div className="field">
-      <span className="label">녹음을 알리셨나요?</span>
+    <div className="told">
       <p className="script">
         기록을 정확하게 남기려고 대화를 녹음하겠습니다. 녹음은 이 기관 안의 서버에만 저장되고 밖으로 나가지 않습니다. 괜찮으시겠어요?
       </p>
@@ -27,7 +26,7 @@ export function Told({ told, onTold, missed, box }: Props) {
         />
         <span>참석한 사람 모두에게 알리고 동의를 받았습니다</span>
       </label>
-      <p id={problem} className="problem" role="alert" hidden={!missed || told}>
+      <p id={problem} className="error" role="alert" hidden={!missed || told}>
         녹음한다고 알린 뒤 위 칸을 눌러 주세요.
       </p>
     </div>

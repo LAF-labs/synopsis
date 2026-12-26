@@ -27,27 +27,16 @@ export function Lanes({ utterances, lanes, length, lit }: {
     [utterances, lanes, length],
   );
   return (
-    <svg className="lanes" style={{ height }} viewBox={`0 0 ${Math.max(1, length)} ${height}`} preserveAspectRatio="none" aria-hidden="true">
+    <svg className="lanes" viewBox={`0 0 ${Math.max(1, length)} ${height}`} preserveAspectRatio="none" aria-hidden="true">
       {lanes.map((idx, i) => (
         <rect key={idx} className="bed" x={0} width={length} y={i * LANE + LANE / 2 - 0.5} height={1} />
       ))}
       {utterances
         .filter((u) => lit.has(u.id))
         .map((u) => (
-          <rect key={u.id} x={u.start_ms - length / 250} width={u.end_ms - u.start_ms + length / 125} y={0} height={height} fill="var(--mark)" />
+          <rect key={u.id} x={u.start_ms - length / 250} width={u.end_ms - u.start_ms + length / 125} y={0} height={height} fill="var(--lit)" />
         ))}
       {talk}
-    </svg>
-  );
-}
-
-/** The same picture in a list, from a coarse summary. */
-export function MiniLanes({ shape }: { shape: number[] }) {
-  const used = [...new Set(shape.filter(Boolean))].sort((a, b) => a - b);
-  const lanes = Math.max(2, used.length);
-  return (
-    <svg className="mini" viewBox={`0 0 ${Math.max(1, shape.length)} ${lanes}`} preserveAspectRatio="none" aria-hidden="true">
-      {shape.map((s, i) => s > 0 && <rect key={i} x={i} width={1.02} y={used.indexOf(s) + 0.14} height={0.72} fill={speakerColor(s - 1)} />)}
     </svg>
   );
 }

@@ -35,6 +35,8 @@ export function day(seconds: number): string {
   if (ago === 1) return `어제, ${name}`;
   return name;
 }
+/** A day as the heading of a list. */
+export const heading = (seconds: number) => day(seconds).split(",")[0] ?? "";
 export const time = (seconds: number) => TIME.format(seconds * 1000);
 export const moment = (seconds: number) => FULL.format(seconds * 1000);
 
@@ -52,7 +54,7 @@ export function size(bytes: number): string {
 export function speakerName(speakers: Speaker[], index: number | null): string {
   return speakers.find((s) => s.idx === (index ?? 0))?.name || `화자 ${(index ?? 0) + 1}`;
 }
-export const speakerColor = (index: number | null) => `var(--s${(index ?? 0) % 8})`;
+export const speakerColor = (index: number | null) => `var(--voice${(index ?? 0) % 8})`;
 
 /** 화자 2, 15일까지 */
 export function whoDue(extra: Extra): string {

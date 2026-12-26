@@ -1,11 +1,20 @@
 import { type AnchorHTMLAttributes, type MouseEvent, useEffect, useState } from "react";
 
-const MOVED = "synopsis:moved";
+export const MOVED = "synopsis:moved";
+const body = () => document.querySelector(".main > .body"); // what scrolls on every page
+const keep = () => history.replaceState({ y: body()?.scrollTop ?? 0 }, "");
+
+/** Going back returns to the place in the list, not to its top. */
+addEventListener("popstate", () => {
+  const { y = 0 } = history.state ?? {};
+  requestAnimationFrame(() => requestAnimationFrame(() => body()?.scrollTo(0, y)));
+});
 
 export function go(path: string, replace = false): void {
+  if (!replace) keep();
   history[replace ? "replaceState" : "pushState"](null, "", path);
   window.dispatchEvent(new Event(MOVED));
-  window.scrollTo(0, 0);
+  body()?.scrollTo(0, 0);
 }
 
 export function usePath(): string {

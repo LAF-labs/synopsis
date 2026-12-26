@@ -168,7 +168,10 @@ def test_the_relay_opens_only_to_private_servers():
         way = await open_way(0, server.format(port=port), "127.0.0.1")
         reader, writer = await asyncio.open_connection("127.0.0.1", way.sockets[0].getsockname()[1])
         writer.write(b"hi")
-        got = await asyncio.wait_for(reader.read(), 5)
+        try:
+            got = await asyncio.wait_for(reader.read(), 5)
+        except ConnectionResetError:  # refused before it read our words
+            got = b""
         writer.close()
         way.close()
         far.close()
