@@ -81,6 +81,36 @@ _NATIVE_RUN = re.compile(
     rf"(?<![가-힣])((?:열|스물|서른|마흔|쉰|예순|일흔|여든|아흔)?\s?(?:{'|'.join(sorted(_NATIVE, key=len, reverse=True))}))"
     rf"(?:(?<=이틀)|(?<=[사나열]흘)|(?<=[닷엿]새)|(?<=보름)|(?=\s*(?:{UNITS}|[^가-힣]|쯤|정도|이상|동안|뒤|안|$)))"
 )
+# Half a tablet, and two and a half: 반 알, 두 알 반. Not 두 알 반으로 (cut in half).
+_PORTION = r"(?:알|정(?!도)|포|캡슐|봉지|봉|병|잔|컵|스푼|숟가락|숟갈|개|시간|달|년)"
+_HALF = re.compile(rf"(?<![가-힣])반(?=\s?{_PORTION}(?:{_AFTER})*(?:{_STOP}))")
+_AND_HALF = re.compile(
+    rf"(?<![가-힣\d.,])(\d[\d,]*|[일이삼사오육칠팔구십백](?:\s?[일이삼사오육칠팔구십백])*|(?:(?:열|스물|서른|마흔|쉰|예순|일흔|여든|아흔)\s?)?"
+    rf"(?:{'|'.join(sorted(_NATIVE, key=len, reverse=True))}))"
+    rf"(\s?{_PORTION})\s?반(?=(?:씩|정도|쯤|동안|이|을|은|에|만|\s)*(?:{_STOP}|\s))"
+)
+
+
+def _halves(text: str) -> tuple[str, set[float]]:
+    """The text with its halves in digits, and what they are: 두 알 반 → 2.5 알"""
+    found: set[float] = set()
+
+    def write(match: re.Match[str]) -> str:
+        said = match[1]
+        value = (
+            float(said.replace(",", ""))
+            if said[0].isdigit()
+            else _native_value(said) or _sino_value(said.replace(" ", ""))
+        )
+        if value is None:
+            return match[0]
+        found.add(value + 0.5)
+        return f"{value + 0.5:g}{match[2]}"
+
+    text = _AND_HALF.sub(write, text)
+    if _HALF.search(text):
+        found.add(0.5)
+    return _HALF.sub("0.5", text), found
 
 
 def _sino_value(text: str) -> float | None:
@@ -125,7 +155,7 @@ def numbers(text: str, pieces: bool = False) -> set[float]:
 
     With pieces, 이백 오십 is also 200 and 50. A note may not claim those, but another model may write them so.
     """
-    found: set[float] = set()
+    found = _halves(text)[1]
     for match in _MIXED.finditer(text):  # 2억 3천, 25만
         base = float(match[1].replace(",", ""))
         scale = 1.0
@@ -219,6 +249,7 @@ def _points(text: str) -> list[set[float]]:
 
 def spoken_numbers(text: str) -> set[float]:
     """The numbers in spoken words that can hardly be anything else. Strict where `numbers` is generous."""
+    text = _halves(text)[0]
     points, rest = _points(text), _POINT.sub(" ", text)
     found = written_numbers(rest).union(*(p for p in points if len(p) == 1))
     for words, before, after in _runs(rest):
@@ -240,6 +271,7 @@ def spoken_numbers(text: str) -> set[float]:
 def _only(text: str, other: str) -> set[float]:
     """The numbers of one hearing that the other does not have in any reading."""
     said = numbers(other, pieces=True)
+    text = _halves(text)[0]
     found = spoken_numbers(text) - said
     for words, before, after in _runs(_POINT.sub(" ", text)):
         if _whole(words) is None or before.isdigit() or before in _BIG:

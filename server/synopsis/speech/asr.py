@@ -154,7 +154,8 @@ class Desk:
         self._order = itertools.count()
         self._thread: threading.Thread | None = None
         self._start = threading.Lock()
-        self._load = threading.Lock()  # loading takes a while, and a live recording must not wait for it
+        # Loading takes a while, and a live recording must not wait for it or for the other model
+        self._load, self._load_second = threading.Lock(), threading.Lock()
 
     @property
     def engine(self) -> Engine:
@@ -171,7 +172,7 @@ class Desk:
             return None
         if choice == "auto":
             choice = "whisper" if self._cfg.asr == "qwen3" else "qwen3"
-        with self._load:
+        with self._load_second:
             if self._second is None:
                 self._second = ENGINES[choice](self._cfg)
             return self._second
