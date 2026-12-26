@@ -9,6 +9,7 @@ import itertools
 import json
 import logging
 import threading
+import time
 from collections import Counter
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -34,6 +35,7 @@ from .writer.translate import korean, translate
 log = logging.getLogger("synopsis")
 UNCHECKED = "정리에서 확인한 줄이 없습니다. 상대에게 줄 문서는 사람이 확인한 줄로만 만듭니다."
 REST = 10  # seconds before a queue goes on after trouble
+PATIENCE = 1800  # seconds that the second listening lets papers go first
 PAD_MS = 120  # the ends of words are easily cut off
 MARK_MS = 6000  # a mark is pressed a moment after the words that prompted it
 
@@ -202,7 +204,7 @@ class Workers:
         while not self._stop.is_set():
             self._now.pop(name, None)
             row = next(iter(self.line(name)), None)
-            if not row:
+            if not row or (row["kind"] == "listen" and self._wanted(row)):
                 self._wake[name].wait(timeout=30)
                 self._wake[name].clear()
                 continue
@@ -230,6 +232,8 @@ class Workers:
                 db.run("DELETE FROM jobs WHERE id = ?", row["id"])
             else:
                 db.run("UPDATE jobs SET tries = 0 WHERE id = ?", row["id"])
+            if name == "writing":
+                self._wake["speech"].set()  # the second listening may have waited for this
 
     def _do(self, job: dict[str, Any]) -> bool | None:
         """False: there is more to do, but something else goes first."""
@@ -242,6 +246,13 @@ class Workers:
             "translation": self._translate,
             "passages": self.passages,
         }[job["kind"]](record, job)
+
+    def _wanted(self, listen: dict[str, Any]) -> bool:
+        """Whether a paper that people wait for is being written, or is about to be. On a machine without a GPU the
+        second listening would make that two to three times slower. Where papers never end, it waits only so long."""
+        return time.time() - listen["created_at"] < PATIENCE and bool(
+            self.store.db.value("SELECT 1 FROM jobs WHERE kind IN ('note', 'sheet') AND tries >= 0 LIMIT 1")
+        )
 
     def _gives_way(self, job: dict[str, Any]) -> bool:
         """Headings and translations of a long talk take long, and people wait for their notes."""
@@ -471,20 +482,29 @@ class Workers:
         can tell, and two models seldom mishear it in the same way.
         """
         store, rid = self.store, record["id"]
-        waiting = "SELECT * FROM utterances WHERE record_id = ? AND other IS NULL ORDER BY start_ms, id LIMIT 1"
-        if self.desk.second is None or not store.db.one(waiting, rid):
+        waiting = "SELECT * FROM utterances WHERE record_id = ? AND other IS NULL ORDER BY start_ms, id LIMIT ?"
+        if self.desk.second is None or not store.db.one(waiting, rid, 1):
             return None
         sound = to_float(self._samples(record))
         fixes = store.corrections()
-        while row := store.db.one(waiting, rid):
-            if self._stop.is_set() or store.db.value("SELECT 1 FROM jobs WHERE kind = 'speech'"):
+        while rows := store.db.all(waiting, rid, store.cfg.asr_at_once):
+            if self._stop.is_set() or store.db.value("SELECT 1 FROM jobs WHERE kind = 'speech'") or self._wanted(job):
                 return False
-            piece = sound[max(0, row["start_ms"] - PAD_MS) * RATE // 1000 : (row["end_ms"] + PAD_MS) * RATE // 1000]
             # Without the words of the place: some models write them down where nobody said them.
-            again = self.desk.submit(piece, (), SECOND, record["other_language"]).result()
-            with store.db.write() as con:
-                self._still(con, job)
-                store.heard_again(rid, row, correct(again, fixes) or SILENCE)
+            again = [
+                self.desk.submit(
+                    sound[max(0, r["start_ms"] - PAD_MS) * RATE // 1000 : (r["end_ms"] + PAD_MS) * RATE // 1000],
+                    (),
+                    SECOND,
+                    record["other_language"],
+                )
+                for r in rows
+            ]
+            for row, future in zip(rows, again, strict=True):
+                text = correct(future.result(), fixes) or SILENCE
+                with store.db.write() as con:
+                    self._still(con, job)
+                    store.heard_again(rid, row, text)
         return None
 
     def _cite_anew(self, con: Any, rid: str, before: dict[int, tuple[int, int]], echoes: list[Echo]) -> None:
@@ -641,7 +661,8 @@ class Workers:
         first = next((x.number for x in lines if start[ids[x.number]] >= begin), None)
         if first is None:  # the rest was hidden meanwhile
             return True
-        for found, last in find_passages(self.writer, lines, first):
+        end = None
+        for found, last in find_passages(self.writer, lines, first, lambda: not self._gives_way(job)):
             end = start[ids[last + 1]] if last < len(lines) else None
             with store.db.write() as con:
                 self._still(con, job)
@@ -651,10 +672,8 @@ class Workers:
                     save_passage(con, rid, start[ids[p.first]], p, ids)
                 self._done_to(con, job, end)
             if end is not None:
-                if self._gives_way(job):
-                    return False
                 begin = end
-        return True
+        return end is None
 
     def _translate(
         self, record: dict[str, Any], job: dict[str, Any], report: Callable[[float], None] = lambda _: None

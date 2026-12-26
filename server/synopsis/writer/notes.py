@@ -7,6 +7,7 @@ import re
 from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from .check import UNITS, missing_numbers, spoken_numbers, unsaid
@@ -201,15 +202,18 @@ def write_note(
     parts = split(lines, max(1500, writer.budget - len(background)))
     known = {x.number for x in lines}
     single = len(parts) == 1
-    found: list[list[Item]] = []
-    answer: dict[str, Any] = {}
-    for i, part in enumerate(parts):
+
+    def ask(i: int, part: list[Line]) -> dict[str, Any]:
         where = "" if single else f"\n\n긴 대화의 {len(parts)}부분 중 {i + 1}번째입니다."
         prompt = (
             f"{task}{where}\n\n양식:\n{_form(sections, single)}{background}"
             f"\n\n{'기록' if from_note else '대화'}:\n{transcript(part)}"
         )
-        answer = writer.ask(system, prompt, _schema(sections, single))
+        return writer.ask(system, prompt, _schema(sections, single))
+
+    found: list[list[Item]] = []
+    answer: dict[str, Any] = {}
+    for i, answer in enumerate(writer.side_by_side(partial(ask, i, part) for i, part in enumerate(parts))):
         found.append(_read(answer, sections, known))
         progress((i + 1) / (len(parts) + (0 if single else 1)))
     items = [i for part in found for i in part]

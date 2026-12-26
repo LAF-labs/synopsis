@@ -5,12 +5,14 @@ import json
 import re
 import socket
 import tarfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import numpy as np
 import pytest
+from fakes import OneByOne
 from synopsis import config, netguard
 from synopsis.audio import RATE, noisy
 from synopsis.cli import models
@@ -262,6 +264,73 @@ def test_a_server_that_answers_all_at_once_will_do():
     assert writer_that(lambda _: httpx.Response(200, json=answer)).ask("", "", {}) == {"a": 1}
 
 
+SHAPE = {
+    "type": "object",
+    "properties": {
+        'a "b"': {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3},
+        "who": {"enum": ["화자 1", "화자 2"]},
+        "n": {"type": "integer", "minimum": 0, "maximum": 2},
+    },
+}
+
+
+def test_llama_cpp_is_held_to_a_form_without_blanks():
+    asked = []
+
+    def server(owner, answer):
+        def reply(request):
+            if request.url.path.endswith("/models"):
+                return httpx.Response(200, json={"data": [{"owned_by": owner}]})
+            asked.append(json.loads(request.content))
+            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer(asked[-1]))}}]})
+
+        return writer_that(reply)
+
+    good = {'a "b"': ["x"], "who": "화자 1", "n": 0}
+    llama = server("llamacpp", lambda _: good)
+    assert llama.ask("", "", SHAPE) == good == llama.ask("", "", SHAPE)
+    for body in asked:
+        assert "response_format" not in body
+        assert body["grammar"].startswith(r'root ::= "{" "\"a \\\"b\\\"\"" ": " "["')
+        assert '("\\"화자 1\\"" | "\\"화자 2\\"")' in body["grammar"] and '("0" | "1" | "2")' in body["grammar"]
+    asked.clear()
+    assert server("vllm", lambda _: good).ask("", "", SHAPE) == good
+    assert "grammar" not in asked[0] and asked[0]["response_format"]["json_schema"]["schema"] == SHAPE
+    asked.clear()
+    # Another program took the place of llama.cpp, and does not know what a grammar is
+    assert server("llamacpp", lambda body: {"b": 1} if "grammar" in body else good).ask("", "", SHAPE) == good
+    assert len(asked) == 2
+
+
+def test_requests_side_by_side_come_back_in_order():
+    writer = writer_that(lambda _: httpx.Response(500))
+    together = threading.Barrier(3, timeout=5)
+
+    def task(n):
+        if n < 3:
+            together.wait()  # passes only when three are under way
+        return n
+
+    writer._cfg = Config(llm_at_once=3)
+    assert list(writer.side_by_side((lambda n=n: task(n)) for n in range(7))) == list(range(7))
+    begun = []
+    writer._cfg = Config(llm_at_once=1)
+    results = writer.side_by_side((lambda n=n: begun.append(n)) for n in range(7))
+    next(results)
+    assert begun == [0]  # what gives way after one part has not begun another
+    writer._cfg = Config(llm_at_once=3)
+    assert list(writer.side_by_side((lambda n=n: n) for n in range(7))) == list(range(7))
+    turns = iter([True, False])
+    assert list(writer.side_by_side(((lambda n=n: n) for n in range(7)), lambda: next(turns))) == [0, 1]
+
+
+def test_an_address_outside_is_refused_in_our_own_words():
+    writer = writer_that(lambda _: httpx.Response(500))
+    writer._cfg = Config(llm_url="https://8.8.8.8/v1")
+    with pytest.raises(WriterError):
+        writer.ask("", "", SHAPE)
+
+
 def test_a_silent_server_and_a_missing_one_are_told_apart():
     def silent(request):
         raise httpx.ReadTimeout("")
@@ -277,7 +346,7 @@ def test_a_silent_server_and_a_missing_one_are_told_apart():
         writer_that(lambda _: httpx.Response(500)).ask("", "", {})
 
 
-class PartByPart:
+class PartByPart(OneByOne):
     """A model that writes what it is told to for each part of a long talk."""
 
     budget = 1500

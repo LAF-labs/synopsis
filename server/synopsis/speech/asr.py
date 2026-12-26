@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import heapq
 import io
 import itertools
-import queue
 import re
 import threading
+import time
 import wave
 from collections.abc import Sequence
 from concurrent.futures import Future
@@ -21,6 +22,7 @@ from ..netguard import require_private
 from .models import model_path
 
 LIVE, BATCH, SECOND = 0, 1, 2  # a conversation going on right now is always served first
+QUIET = 30  # seconds without sound from a microphone after which recordings may take the whole machine
 
 # Whisper makes these up when it is given near silence.
 _INVENTED = {
@@ -144,16 +146,24 @@ def clean(text: str, seconds: float) -> str:
 
 
 class Desk:
-    """Owns the engine and serves requests one by one, live speech before recordings."""
+    """Owns the engine and serves requests, live speech before recordings.
+
+    One piece alone cannot keep the cores busy, so recordings are written down several pieces at a time. While
+    people record here it is one at a time, or their captions would come late. The library allows one recognizer
+    to be used by several threads.
+    """
 
     def __init__(self, cfg: Config):
         self._cfg = cfg
         self._engine: Engine | None = None
         self._second: Engine | None = None
-        self._queue: queue.PriorityQueue = queue.PriorityQueue()
+        self._waiting: list[tuple] = []  # a heap
         self._order = itertools.count()
-        self._thread: threading.Thread | None = None
-        self._start = threading.Lock()
+        self._news = threading.Condition()  # guards the heap and the counts below
+        self._threads = 0
+        self._hand = {LIVE: 0, BATCH: 0, SECOND: 0}  # pieces in hand
+        self._sound_at = -float(QUIET)
+        self._elsewhere = cfg.asr == "openai"  # the first model runs on another machine
         # Loading takes a while, and a live recording must not wait for it or for the other model
         self._load, self._load_second = threading.Lock(), threading.Lock()
 
@@ -182,21 +192,55 @@ class Desk:
     ) -> Future[str]:
         """Priority SECOND asks the second model."""
         future: Future[str] = Future()
-        self._queue.put((priority, next(self._order), future, samples, tuple(terms), other_language))
-        with self._start:
-            if self._thread is None:
-                self._thread = threading.Thread(target=self._work, name="speech", daemon=True)
-                self._thread.start()
+        with self._news:
+            heapq.heappush(self._waiting, (priority, next(self._order), future, samples, tuple(terms), other_language))
+            if self._threads <= self._cfg.asr_at_once:  # one more than recordings may take: it is left for live speech
+                self._threads += 1
+                threading.Thread(target=self._work, name=f"speech-{self._threads}", daemon=True).start()
+            self._news.notify_all()
         return future
+
+    def recording(self) -> None:
+        """Somebody records: sound came in just now, spoken or not."""
+        self._sound_at = time.monotonic()
+
+    def _may_begin(self, priority: int) -> bool:
+        if priority == LIVE:
+            return True
+        others = self._hand[BATCH] + self._hand[SECOND]
+        if time.monotonic() - self._sound_at > QUIET or (self._elsewhere and priority == BATCH):
+            return others < self._cfg.asr_at_once
+        return not others and (self._elsewhere or not self._hand[LIVE])
+
+    def _next(self) -> tuple:
+        with self._news:
+            while not (self._waiting and self._may_begin(self._waiting[0][0])):
+                self._news.wait(1 if self._waiting else None)  # nobody tells when it has become quiet
+            self._hand[self._waiting[0][0]] += 1
+            return heapq.heappop(self._waiting)
 
     def _work(self) -> None:
         while True:
-            priority, _, future, samples, terms, other_language = self._queue.get()
+            self._serve(*self._next())  # keeps nothing: a piece holds on to the sound of its whole recording
+
+    def _serve(
+        self,
+        priority: int,
+        _: int,
+        future: Future[str],
+        samples: np.ndarray,
+        terms: Sequence[str],
+        other_language: str,
+    ) -> None:
+        try:
             if not future.set_running_or_notify_cancel():
-                continue
-            try:
-                engine = self.second if priority == SECOND else self.engine
-                text = engine.transcribe(samples, terms, other_language)
-                future.set_result(clean(text, len(samples) / RATE))
-            except BaseException as e:
-                future.set_exception(e)
+                return
+            engine = self.second if priority == SECOND else self.engine
+            text = engine.transcribe(samples, terms, other_language)
+            future.set_result(clean(text, len(samples) / RATE))
+        except BaseException as e:
+            future.set_exception(e)
+        finally:
+            with self._news:
+                self._hand[priority] -= 1
+                self._news.notify_all()

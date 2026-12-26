@@ -3,6 +3,7 @@
 import struct
 
 from conftest import done, start, tone, until, wav
+from fakes import OneByOne
 from synopsis.work import transcript_lines
 from synopsis.writer.notes import Line, split
 from synopsis.writer.passages import find_passages
@@ -347,7 +348,7 @@ def test_writing_along_and_asking_while_recording(boss, monkeypatch):
 
 
 def test_what_was_said_before_a_heading_goes_on_still_counts():
-    class Doses:
+    class Doses(OneByOne):
         budget = 5000
 
         def ask(self, system, prompt, schema):
