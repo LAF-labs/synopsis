@@ -62,8 +62,11 @@ class FakeDiarizer:
 
 
 class OneByOne:
-    def side_by_side(self, tasks):
-        return (task() for task in tasks)
+    def side_by_side(self, tasks, go_on=lambda: True):
+        for n, task in enumerate(tasks):
+            if n and not go_on():
+                return
+            yield task()
 
 
 class FakeWriter(OneByOne):

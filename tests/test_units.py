@@ -318,6 +318,17 @@ def test_requests_side_by_side_come_back_in_order():
     results = writer.side_by_side((lambda n=n: begun.append(n)) for n in range(7))
     next(results)
     assert begun == [0]  # what gives way after one part has not begun another
+    writer._cfg = Config(llm_at_once=3)
+    assert list(writer.side_by_side((lambda n=n: n) for n in range(7))) == list(range(7))
+    turns = iter([True, False])
+    assert list(writer.side_by_side(((lambda n=n: n) for n in range(7)), lambda: next(turns))) == [0, 1]
+
+
+def test_an_address_outside_is_refused_in_our_own_words():
+    writer = writer_that(lambda _: httpx.Response(500))
+    writer._cfg = Config(llm_url="https://8.8.8.8/v1")
+    with pytest.raises(WriterError):
+        writer.ask("", "", SHAPE)
 
 
 def test_a_silent_server_and_a_missing_one_are_told_apart():

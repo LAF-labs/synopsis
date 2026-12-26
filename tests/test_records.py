@@ -15,7 +15,7 @@ from starlette.websockets import WebSocketDisconnect
 from synopsis.cli import backup
 from synopsis.companion import Companion
 from synopsis.records import _settled, _split_other, correct
-from synopsis.speech.asr import BATCH, LIVE, QUIET, Desk, clean
+from synopsis.speech.asr import BATCH, LIVE, QUIET, SECOND, Desk, clean
 from synopsis.speech.diarize import go_on_from
 from synopsis.work import checked_lines, transcript_lines
 from synopsis.writer.llm import WriterError
@@ -408,7 +408,7 @@ def test_one_speech_model_does_not_wait_for_the_other(svc, monkeypatch):
 
 
 def test_recordings_take_the_whole_machine_only_while_nobody_records():
-    now, most, lock, gate = 0, 0, threading.Lock(), threading.Event()
+    now, most, lock, long = 0, 0, threading.Lock(), threading.Event()
 
     class Engine:
         def transcribe(self, samples, terms, other=""):
@@ -416,7 +416,7 @@ def test_recordings_take_the_whole_machine_only_while_nobody_records():
             with lock:
                 now += 1
                 most = max(most, now)
-            gate.wait(0.05)
+            long.wait(5) if terms[0] == "긴 말" else time.sleep(0.05)
             with lock:
                 now -= 1
             return terms[0]
@@ -431,13 +431,23 @@ def test_recordings_take_the_whole_machine_only_while_nobody_records():
     desk = Desk(SimpleNamespace(asr="whisper", second="off", asr_at_once=3))
     desk._engine = Engine()
     assert heard(desk, *[BATCH] * 9) == 3
+    desk.recording()
     assert heard(desk, LIVE, *[BATCH] * 6) == 1
-    assert heard(desk, *[BATCH] * 6) == 1  # somebody spoke a moment ago
-    desk._live_at -= QUIET
+    assert heard(desk, *[BATCH] * 6) == 1  # nobody speaks just now, and the microphone is still on
+    piece = desk.submit(np.zeros(16000), ["긴 말"], BATCH)
+    until(lambda: now)
+    assert desk.submit(np.zeros(16000), ["방금 한 말"], LIVE).result(5)  # does not wait for the piece in hand
+    assert not piece.done()
+    long.set()
+    assert piece.result(5)
+    desk._sound_at -= QUIET
     assert heard(desk, *[BATCH] * 9) == 3
-    away = Desk(SimpleNamespace(asr="openai", second="off", asr_at_once=3))
+    away = Desk(SimpleNamespace(asr="openai", second="qwen3", asr_at_once=3))
     away._engine = Engine()
-    assert heard(away, LIVE, *[BATCH] * 8) == 3
+    away._second = Engine()
+    away.recording()
+    assert heard(away, *[BATCH] * 8) == 3
+    assert heard(away, *[SECOND] * 5) == 1  # that model runs here, beside the voices of the live recording
 
 
 def test_a_seventeenth_voice_can_be_chosen(boss, svc, record):
@@ -888,6 +898,18 @@ def test_the_second_listening_waits_for_a_paper_that_is_being_written(svc, boss)
     settle(boss, rid)
     heard_twice(boss, rid)  # soon after, and not at the next look half a minute later
     assert during == [True] * 6
+
+
+def test_the_second_listening_does_not_wait_forever(svc, boss, monkeypatch):
+    monkeypatch.setattr("synopsis.work.PATIENCE", 0)
+    svc.writer.hold.clear()
+    rid = start(boss)
+    boss.post(f"/api/records/{rid}/upload", content=wav(15))
+    until(lambda: boss.get(f"/api/records/{rid}/status").json()["step"] == "note")
+    heard_twice(boss, rid)
+    assert boss.get(f"/api/records/{rid}/status").json()["step"] == "note"
+    svc.writer.hold.set()
+    settle(boss, rid)
 
 
 def test_people_take_turns(svc, boss, join):

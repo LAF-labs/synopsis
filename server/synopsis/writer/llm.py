@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import Future, ThreadPoolExecutor
-from itertools import islice
+from concurrent.futures import Future
 from typing import Any
 
 import httpx
@@ -27,7 +27,7 @@ class Writer:
     def __init__(self, cfg: Config):
         self._cfg = cfg
         headers = {"Authorization": f"Bearer {cfg.llm_key}"} if cfg.llm_key else {}
-        self._http = httpx.Client(timeout=httpx.Timeout(cfg.llm_timeout, connect=5), headers=headers, trust_env=False)
+        self._http = httpx.Client(timeout=httpx.Timeout(self._patience, connect=5), headers=headers, trust_env=False)
         self._llama: bool | None = None  # whether the server is llama.cpp, once it has said so
 
     @property
@@ -91,26 +91,34 @@ class Writer:
             try:
                 reply = self._http.get(f"{require_private(self._cfg.llm_url)}/models", timeout=3)
                 self._llama = reply.raise_for_status().json()["data"][0].get("owned_by") == "llamacpp"
-            except (httpx.HTTPError, ConnectionError, ValueError, LookupError, TypeError, AttributeError):
+            except (httpx.HTTPError, OSError, RuntimeError, ValueError, LookupError, TypeError, AttributeError):
                 return False  # `ask` says what is wrong
         return self._llama
 
-    def side_by_side[T](self, tasks: Iterable[Callable[[], T]]) -> Iterator[T]:
-        """The results in the order of the tasks, a few tasks at a time if the server has room for that."""
-        at_once = self._cfg.llm_at_once
-        if at_once == 1:
-            yield from (task() for task in tasks)
-            return
-        left, running = iter(tasks), deque[Future[T]]()
-        pool = ThreadPoolExecutor(at_once, thread_name_prefix="writer")
-        try:
-            running.extend(pool.submit(task) for task in islice(left, at_once))
-            while running:
-                result = running.popleft().result()
-                running.extend(pool.submit(task) for task in islice(left, 1))
-                yield result
-        finally:  # stopped early: what the server has begun ends by itself
-            pool.shutdown(wait=False, cancel_futures=True)
+    @property
+    def _patience(self) -> float:
+        """Seconds of silence. A request may be silent while the server reads the ones beside it."""
+        return self._cfg.llm_timeout * self._cfg.llm_at_once
+
+    def side_by_side[T](
+        self, tasks: Iterable[Callable[[], T]], go_on: Callable[[], bool] = lambda: True
+    ) -> Iterator[T]:
+        """The results in the order of the tasks, a few tasks at a time if the server has room for that. After the
+        first, a task begins only while `go_on` says so. What has begun is still handed out."""
+        running: deque[Future[T]] = deque()
+        begun = False
+        for task in tasks:
+            if begun and not go_on():
+                break
+            begun = True
+            if self._cfg.llm_at_once == 1:
+                yield task()
+                continue
+            running.append(_begin(task))
+            if len(running) >= self._cfg.llm_at_once:
+                yield running.popleft().result()
+        while running:
+            yield running.popleft().result()
 
     def _said(self, body: dict[str, Any]) -> str:
         """Takes the answer word by word, so that the time limit is for silence and not for a long answer."""
@@ -134,9 +142,23 @@ class Writer:
                 if words:
                     said.append(words)
                     last = time.monotonic()
-                elif time.monotonic() - last > self._cfg.llm_timeout:  # only signs of life, and no words
+                elif time.monotonic() - last > self._patience:  # only signs of life, and no words
                     raise WriterError(SLOW)
             return "".join(said)
+
+
+def _begin[T](task: Callable[[], T]) -> Future[T]:
+    """In a thread that does not keep the server from stopping, unlike those of an executor."""
+    future: Future[T] = Future()
+
+    def work() -> None:
+        try:
+            future.set_result(task())
+        except BaseException as e:
+            future.set_exception(e)
+
+    threading.Thread(target=work, name="writer", daemon=True).start()
+    return future
 
 
 def _lines(reply: httpx.Response) -> Iterator[str]:

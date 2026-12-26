@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from typing import Any
@@ -58,10 +58,13 @@ def _points(raw: dict[str, Any], lines: Sequence[Line]) -> list[Item]:
     return points
 
 
-def find_passages(writer: Writer, lines: Sequence[Line], begin: int = 1) -> Iterator[tuple[list[Passage], int]]:
+def find_passages(
+    writer: Writer, lines: Sequence[Line], begin: int = 1, go_on: Callable[[], bool] = lambda: True
+) -> Iterator[tuple[list[Passage], int]]:
     """Cut a finished talk where the subject changes, part by part, each with the number of its last line.
 
-    `begin`: the line to go on from. Those before it still count when a point is checked."""
+    `begin`: the line to go on from. Those before it still count when a point is checked.
+    `go_on`: asked before each part after the first."""
 
     def cut(part: list[Line]) -> tuple[list[Passage], int]:
         # Told how many, small models neither stop after the first nor put a heading over every line.
@@ -89,7 +92,7 @@ def find_passages(writer: Writer, lines: Sequence[Line], begin: int = 1) -> Iter
         return mine, numbers[-1]
 
     parts = split([x for x in lines if x.number >= begin], min(PART, writer.budget), overlap=0)
-    yield from writer.side_by_side(partial(cut, part) for part in parts)
+    yield from writer.side_by_side((partial(cut, part) for part in parts), go_on)
 
 
 def next_passage(writer: Writer, lines: Sequence[Line], before: str) -> tuple[bool, Passage] | None:

@@ -83,6 +83,7 @@ class LiveSession:
             self._file.append(data)
             self._file.sync()  # the page throws away what it is told is saved
             if self._ear and self.captions:
+                self._desk.recording()
                 try:
                     self._listen(to_float(np.frombuffer(data[: len(data) // 2 * 2], np.int16)))
                 except Exception:
