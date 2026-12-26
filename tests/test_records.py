@@ -12,8 +12,9 @@ import pytest
 from conftest import settle, start, tone, wav
 from docx import Document
 from synopsis.cli import backup
+from synopsis.companion import Companion
 from synopsis.records import _settled, _split_other, correct
-from synopsis.speech.asr import clean
+from synopsis.speech.asr import Desk, clean
 from synopsis.speech.diarize import go_on_from
 from synopsis.work import transcript_lines
 from synopsis.writer.llm import WriterError
@@ -269,6 +270,91 @@ def test_a_new_part_that_fails_leaves_the_rest(boss, svc, record, monkeypatch):
     done = settle(boss, rid)
     assert done["status"] == "ready" and done["joined_ms"] == 0
     assert [u["id"] for u in done["utterances"]][: len(record["utterances"])] == [u["id"] for u in record["utterances"]]
+
+
+def test_without_its_sound_a_failed_new_part_is_gone_and_the_rest_is_whole(boss, svc, record, monkeypatch):
+    rid = record["id"]
+    with monkeypatch.context() as broken:
+        broken.setattr("synopsis.work.make_diarizer", lambda cfg: 1 / 0)
+        assert go_on(boss, rid, tone(6).tobytes())["status"] == "failed"
+    svc.db.run("INSERT INTO passages (record_id, start_ms, title, points) VALUES (?, 16000, '새 부분', '[]')", rid)
+    assert boss.delete(f"/api/records/{rid}/audio").status_code == 200
+    after = boss.get(f"/api/records/{rid}").json()
+    assert (after["status"], after["error"], after["joined_ms"], after["audio"]) == ("ready", "", 0, "deleted")
+    assert [u["id"] for u in after["utterances"]] == [u["id"] for u in record["utterances"]]
+    assert "새 부분" not in [p["title"] for p in after["passages"]]
+    assert after["duration_ms"] == pytest.approx(record["duration_ms"], abs=200)
+
+
+def test_a_failed_new_part_is_not_as_old_as_its_record(svc, boss, record, monkeypatch):
+    rid = record["id"]
+    with monkeypatch.context() as broken:
+        broken.setattr("synopsis.work.make_diarizer", lambda cfg: 1 / 0)
+        go_on(boss, rid, tone(6).tobytes())
+    svc.db.run("DELETE FROM items WHERE record_id = ?", rid)  # and its note had failed before
+    svc.store.save_settings({"audio_days": 30, "record_days": 0})
+    svc.db.run("UPDATE records SET created_at = created_at - 60 * 86400")
+    svc.workers.sweep()
+    assert boss.get(f"/api/records/{rid}").json()["audio"] == "kept"
+    svc.db.run("UPDATE records SET updated_at = updated_at - 31 * 86400")
+    svc.workers.sweep()
+    after = settle(boss, rid)
+    assert (after["status"], after["audio"]) == ("ready", "deleted") and after["items"]
+
+
+def test_asking_to_go_on_twice_does_not_stop_the_recording(app, boss, record):
+    rid, told = record["id"], {"consent": {"told": True}}
+    assert boss.post(f"/api/records/{rid}/continue", json=told).status_code == 200
+    closed = []
+    app.state.live.close = closed.append
+    assert boss.post(f"/api/records/{rid}/continue", json=told).status_code == 409
+    assert not closed
+
+
+def test_headings_of_a_new_part_do_not_grow_into_the_old_one(svc, boss, record, monkeypatch):
+    rid = record["id"]
+    svc.store.touch(rid, joined_ms=15_000)
+    svc.db.run("UPDATE passages SET points = '[]' WHERE record_id = ?", rid)  # nothing says how far they went
+    before = svc.store.passages(rid)
+    assert before
+    asked = []
+    monkeypatch.setattr("synopsis.companion.next_passage", lambda _, lines, going_on: asked.append(going_on))
+    for i in range(4):
+        svc.db.run(
+            "INSERT INTO utterances (record_id, start_ms, end_ms, speaker, text, heard) VALUES (?,?,?,0,?,'')",
+            rid,
+            16_000 + i * 1000,
+            17_000 + i * 1000,
+            "새로 한 말 " * 30,
+        )
+    companion = Companion(svc.store, svc.workers.writer, {"id": rid, "other_language": ""}, lambda _: None)
+    assert companion._passage()
+    assert asked == [""] and svc.store.passages(rid) == before
+
+
+def test_one_speech_model_does_not_wait_for_the_other(svc, monkeypatch):
+    loading, done = threading.Event(), threading.Event()
+
+    def slow(cfg):
+        loading.set()
+        done.wait(5)
+
+    monkeypatch.setattr("synopsis.speech.asr.ENGINES", {"whisper": lambda cfg: "whisper", "qwen3": slow})
+    desk = Desk(SimpleNamespace(asr="whisper", second="qwen3"))
+    other = threading.Thread(target=lambda: desk.second)
+    other.start()
+    assert loading.wait(5)
+    began = time.monotonic()
+    assert desk.engine == "whisper" and time.monotonic() - began < 1
+    done.set()
+    other.join()
+
+
+def test_a_seventeenth_voice_can_be_chosen(boss, svc, record):
+    rid, first = record["id"], record["utterances"][0]["id"]
+    svc.db.run("INSERT INTO speakers (record_id, idx) VALUES (?, 16)", rid)
+    assert boss.patch(f"/api/records/{rid}/utterances/{first}", json={"speaker": 16}).status_code == 200
+    assert boss.patch(f"/api/records/{rid}/speakers/1", json={"merge_into": 16}).status_code == 200
 
 
 def test_only_the_owner_goes_on_and_only_with_the_sound(boss, join, record):

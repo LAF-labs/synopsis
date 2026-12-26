@@ -361,8 +361,7 @@ class Workers:
                     "SELECT id, start_ms, end_ms FROM utterances WHERE record_id = ? AND start_ms >= ?", rid, joined
                 )
             }
-            for table in ("utterances", "passages"):
-                con.execute(f"DELETE FROM {table} WHERE record_id = ? AND start_ms >= ?", (rid, joined))
+            store.forget_from(con, rid, joined)
             if joined:
                 con.execute("UPDATE sheets SET stale = 1 WHERE record_id = ?", (rid,))
             else:
@@ -398,6 +397,13 @@ class Workers:
             self.add(rid, "sheet", sheet)
         self.add(rid, "passages")
 
+    def drop_audio(self, record_id: str) -> None:
+        """Delete the sound. If a new part goes with it, what gave way to that part is written after all."""
+        if self.store.drop_audio(record_id):
+            if not self.store.db.value("SELECT 1 FROM items WHERE record_id = ? AND sheet = 0", record_id):
+                self.add(record_id, "note")
+            self.add(record_id, "passages")
+
     def _save_sound(self, record: dict[str, Any], samples: np.ndarray, joined: int) -> None:
         """The mp3 for listening. After `joined` the new sound is put behind the old, which is not encoded again."""
         store, rid = self.store, record["id"]
@@ -423,8 +429,7 @@ class Workers:
         self._save_sound(record, samples, joined)
         with store.db.write() as con:
             self._still(con, job)
-            for table in ("utterances", "passages"):  # what was written along
-                con.execute(f"DELETE FROM {table} WHERE record_id = ? AND start_ms >= ?", (rid, joined))
+            store.forget_from(con, rid, joined)  # what was written along
             store.touch(rid, status=READY, step="", progress=1, duration_ms=len(samples) * 1000 // RATE, joined_ms=0)
             written = store.db.value("SELECT 1 FROM items WHERE record_id = ? AND sheet = 0", rid)
             self._hand_on(con, job, [] if written else ["note"])  # without a note it had failed before
@@ -669,16 +674,18 @@ class Workers:
             max((old(k) for k in ("record_days", "audio_days") if days[k]), default=0),
         ):
             self.add(r["id"], "speech")  # left open: the new part is written down first
+        # A new part that could not be written down came in just now, however old the rest is
+        since = f"iif(joined_ms > 0, max({since}, updated_at), {since})"
         if days["record_days"]:
             for r in db.all(f"SELECT id FROM records WHERE {since} < ? AND {idle}", old("record_days")):
                 self._clean(r["id"], "record_delete", "기록 보관 기간 지남")
         if days["audio_days"]:
             for r in db.all(
-                f"SELECT id, status FROM records WHERE {since} < ? AND audio != 'deleted' AND {idle}",
+                f"SELECT id, status, joined_ms FROM records WHERE {since} < ? AND audio != 'deleted' AND {idle}",
                 old("audio_days"),
             ):
                 self._clean(r["id"], "audio_delete", "음성 보관 기간 지남")
-                if r["status"] != READY:  # never written down, and now it cannot be
+                if r["status"] != READY and not r["joined_ms"]:  # never written down, and now it cannot be
                     self.store.touch(r["id"], status=FAILED, error="처리하지 못한 채 음성 보관 기간이 지났습니다.")
         # Headings that got halfway, for a day
         db.run("DELETE FROM jobs WHERE tries < 0 AND created_at < ?", now() - 86400)
@@ -716,7 +723,7 @@ class Workers:
 
     def _clean(self, record_id: str, action: str, why: str) -> None:
         try:
-            (self.store.destroy if action == "record_delete" else self.store.drop_audio)(record_id)
+            (self.store.destroy if action == "record_delete" else self.drop_audio)(record_id)
             audit.log(self.store.db, None, action, record_id, why)
         except Exception:  # one stubborn record must not keep the others
             log.exception("Could not clean up record %s", record_id)
