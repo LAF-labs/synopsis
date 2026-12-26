@@ -81,6 +81,11 @@ export function PreparePage({ templateId }: { templateId: string }) {
     };
     return (await api.post<{ id: string }>("/records", body)).id;
   };
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => void (gone.current = true);
+  }, []);
   const start = async () => {
     if (settings.consent_required && !told) {
       setAsked(true);
@@ -99,6 +104,7 @@ export function PreparePage({ templateId }: { templateId: string }) {
       } else {
         await mic.stop();
         const source = await listen(device, withCall); // ask for the microphone before making a record
+        if (gone.current) return void source.stop(); // it can take a while, and the person went elsewhere
         try {
           const id = await create();
           hand(id, source);
@@ -351,15 +357,21 @@ function useMicTest(device: string) {
   const [noisy, setNoisy] = useState(false);
   const source = useRef<Source | null>(null);
   const meter = useRef<HTMLElement>(null);
+  const wanted = useRef<object | null>(null); // the microphone being opened, which takes a while
   const stop = async () => {
+    wanted.current = null;
     const s = source.current;
     source.current = null;
     setOn(false);
     await s?.stop();
   };
   const start = async () => {
+    if (wanted.current) return;
+    const me = {};
+    wanted.current = me;
     try {
       const s = await listen(device, false);
+      if (wanted.current !== me) return void s.stop();
       source.current = s;
       let level = 0;
       const room = new Room();
@@ -372,6 +384,8 @@ function useMicTest(device: string) {
       setOn(true);
     } catch (e) {
       fail(e);
+    } finally {
+      if (wanted.current === me) wanted.current = null;
     }
   };
   // Another microphone ends the test of the last one

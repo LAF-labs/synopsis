@@ -131,6 +131,16 @@ MIGRATIONS = [
     CREATE INDEX outbox_program ON outbox (program_id, taken_at);
     CREATE INDEX outbox_record ON outbox (record_id);
     """,
+    # unsaid: the summary (and a title that the model gave) was written while words were still in that a person has
+    # left out since. Nobody who may not read those words sees it until it is written again.
+    """
+    ALTER TABLE records ADD COLUMN unsaid INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sheets ADD COLUMN unsaid INTEGER NOT NULL DEFAULT 0;
+    UPDATE records SET unsaid = 1 WHERE stale = 1
+      AND EXISTS (SELECT 1 FROM utterances u WHERE u.record_id = records.id AND u.hidden = 1);
+    UPDATE sheets SET unsaid = 1 WHERE stale = 1
+      AND EXISTS (SELECT 1 FROM utterances u WHERE u.record_id = sheets.record_id AND u.hidden = 1);
+    """,
 ]
 
 

@@ -224,6 +224,14 @@ def test_sharing_only_the_note(boss, join, record):
     boss.patch(f"/api/records/{rid}/items/{line['id']}", json={"text": "우울증 약 복용 중"})
     assert lee.get("/api/records", params={"q": "우울증"}).json() == []
     assert len(boss.get("/api/records", params={"q": "우울증"}).json()) == 1
+    # Neither do the summary and the title that were written from those words, wherever they show
+    seen = lee.get(f"/api/records/{rid}").json()
+    assert (seen["title"], seen["gist"]) == ("회의 기록", "")
+    assert [(r["title"], r["gist"]) for r in lee.get("/api/records").json()] == [("회의 기록", "")]
+    assert lee.get("/api/records", params={"q": "출시"}).json() == []
+    for u in line["cites"]:
+        boss.patch(f"/api/records/{rid}/utterances/{u}", json={"hidden": False})
+    assert lee.get(f"/api/records/{rid}").json()["gist"] == record["gist"]
     # Not even the search gives away what was said.
     assert lee.get("/api/records", params={"q": "출시"}).json()[0].get("hit") is None
     assert lee.get("/api/records", params={"q": "결제 기능"}).json() == []

@@ -309,6 +309,7 @@ def finish(record_id: str, body: Finish, request: Request, user: Me, svc: Svc) -
         raise HTTPException(409, "아직 서버로 옮기는 중입니다.")
     request.app.state.live.close(record_id)
     svc.workers.add(record_id, "speech")
+    request.app.state.live.over(record_id)
     return {"ok": True}
 
 
@@ -467,7 +468,10 @@ def replace(record_id: str, body: Replace, user: Me, svc: Svc, log: Log) -> dict
 def change_speaker(record_id: str, index: int, body: SpeakerChange, user: Me, svc: Svc, log: Log) -> dict:
     _settled(svc.store.access(record_id, user, "edit"))
     if body.merge_into is not None and body.merge_into != index:
-        svc.store.merge_speakers(record_id, index, body.merge_into)
+        try:
+            svc.store.merge_speakers(record_id, index, body.merge_into)
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
         log(user, "record_edit", record_id, "화자 합침")
     elif body.name is not None:
         svc.store.name_speaker(record_id, index, body.name)
@@ -729,6 +733,7 @@ def trash(record_id: str, request: Request, user: Me, svc: Svc, log: Log, foreve
     else:
         svc.store.touch(record_id, deleted_at=now())
         log(user, "record_trash", record_id)
+    request.app.state.live.over(record_id)
     return {"ok": True}
 
 

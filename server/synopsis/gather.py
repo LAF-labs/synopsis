@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any
 
 from .config import local_time
 from .db import Database
-from .records import WORDS
+from .records import WORDS, outward
 from .work import speaker_label, speaker_names
 from .writer.notes import Line, pairs
 
@@ -61,7 +62,10 @@ def _lay_out(db: Database, hits: list[dict[str, Any]], budget: int) -> tuple[str
     for hit in hits:
         rid = hit["record_id"]
         if rid not in talks:
-            record = db.one("SELECT id, title, gist, recorded_at FROM records WHERE id = ?", rid)
+            record = db.one(
+                "SELECT id, title, titled, gist, unsaid, template, recorded_at FROM records WHERE id = ?", rid
+            )
+            record["title"], record["gist"] = outward(record, json.loads(record["template"]))
             rows = db.all("SELECT * FROM utterances WHERE record_id = ? AND hidden = 0 ORDER BY start_ms, id", rid)
             talks[rid] = {
                 "record": record,

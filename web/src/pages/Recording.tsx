@@ -9,7 +9,7 @@ import { Wave, type WaveHandle } from "../parts/Wave";
 import { letter } from "../parts/letter";
 import { fail, say } from "../parts/toast";
 import { take } from "../recorder/handoff";
-import { Line } from "../recorder/line";
+import { BYTES_PER_MS, Line } from "../recorder/line";
 import { type Source, listen } from "../recorder/microphone";
 import { Room } from "../recorder/room";
 import { Link } from "../router";
@@ -40,29 +40,51 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
   const quietSince = useRef(Date.now());
   const [silent, setSilent] = useState(false);
   const [noisy, setNoisy] = useState(false);
+  const [left, setLeft] = useState(0); // ms of sound here that the server does not have, once the line is over
+  const [opening, setOpening] = useState(false);
+  const wanted = useRef<object | null>(null); // the microphone being opened, which takes a while
+  const posted = useRef(false); // this page ended the recording itself
 
-  const begin = useCallback(
-    async (ready?: Source | null) => {
-      try {
-        const s = ready ?? (await listen("", false));
-        source.current = s;
-        // Sound that is still on its way goes on with the same line after the microphone was lost.
-        const kept = line.current?.over ? null : line.current;
-        const l = kept ?? new Line(record.id, {
+  /** Sound that is still on its way goes on, with the same line after the microphone was lost. */
+  const lineOn = useCallback((): Line => {
+    setLeft(0);
+    const old = line.current;
+    line.current = old
+      ? old.over
+        ? old.next()
+        : old
+      : new Line(record.id, {
           onState: setConnection,
           onReady: setCaptions,
           onSaid: (u) => setSaid((old) => [...old, u].sort((a, b) => a.start_ms - b.start_ms)),
           onTranslated: (lines) => setSaid((old) => old.map((u) => (lines[u.id] ? { ...u, translated: lines[u.id] as string } : u))),
           onPassage: (p) => setPassages((old) => [...old.filter((o) => o.id !== p.id), p].sort((a, b) => a.start_ms - b.start_ms)),
           onVoice: (on, waiting) => setVoice({ on, waiting }),
-          onEnd: (reason) => {
-            void source.current?.stop();
+          onEnd: (reason, done) => {
+            if (posted.current) return;
+            const over = () => setLeft(line.current?.over ? line.current.unsaved / BYTES_PER_MS : 0);
+            void source.current?.stop().then(over);
             source.current = null;
+            over();
             setState("off");
             say(reason);
+            if (done) onDone();
           },
         });
-        line.current = l;
+    return line.current;
+  }, [record.id, onDone]);
+
+  const begin = useCallback(
+    async (ready?: Source | null) => {
+      if (wanted.current) return;
+      const me = {};
+      wanted.current = me;
+      setOpening(true);
+      try {
+        const s = ready ?? (await listen("", false));
+        if (wanted.current !== me) return void s.stop(); // the page was left or the recording ended meanwhile
+        source.current = s;
+        const l = lineOn();
         quietSince.current = Date.now();
         const room = new Room();
         s.onSound = (samples, peak) => {
@@ -82,15 +104,22 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
         setState("on");
       } catch (e) {
         fail(e);
+      } finally {
+        if (wanted.current === me) giveUp();
       }
     },
-    [record.id],
+    [lineOn],
   );
+  const giveUp = () => {
+    wanted.current = null;
+    setOpening(false);
+  };
 
   useEffect(() => {
     const ready = take(record.id);
     if (ready) void begin(ready);
     return () => {
+      wanted.current = null;
       void source.current?.stop();
       line.current?.close();
     };
@@ -107,16 +136,19 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
           () => {},
         );
     };
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
     hold();
     document.addEventListener("visibilitychange", hold);
-    window.addEventListener("beforeunload", warn);
     return () => {
       void lock?.release();
       document.removeEventListener("visibilitychange", hold);
-      window.removeEventListener("beforeunload", warn);
     };
   }, [state]);
+  useEffect(() => {
+    if (state === "off" && !left) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [state, left]);
 
   // Follow the talk, unless the reader scrolled back.
   const follow = useRef(true);
@@ -149,13 +181,17 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
   };
   const finish = async () => {
     setEnding(false);
+    giveUp();
     setState("ending");
     try {
       await source.current?.stop();
       source.current = null;
-      const l = line.current;
-      if (l) {
+      // What was left behind here still goes along
+      const l = line.current && (line.current.over && line.current.unsaved ? lineOn() : line.current);
+      if (l && !l.over) {
         await l.drained();
+        if (l.over) return; // ended elsewhere, or signed out: onEnd has said so
+        posted.current = true;
         await api.post(`/records/${record.id}/finish`, { bytes: l.total });
         l.close();
       } else await api.post(`/records/${record.id}/finish`, {});
@@ -163,6 +199,9 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
     } catch (e) {
       fail(e);
       setState("off");
+      if (posted.current && line.current?.over) onDone(); // another window ended it at the same moment
+    } finally {
+      posted.current = false;
     }
   };
 
@@ -259,6 +298,11 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
         {silent && state === "on" && <p className="notice state look">소리가 거의 들리지 않습니다. 마이크를 확인해 주세요</p>}
         {noisy && !silent && state === "on" && <p className="notice state look">주변 소리가 큽니다. 마이크를 말하는 사람 가까이 두세요</p>}
         {!captions && going && <p className="notice state look">실시간 받아쓰기가 쉬는 중입니다. 녹음은 되고 있습니다</p>}
+        {left >= 1000 && state === "off" && (
+          <p className="notice state look">
+            아직 저장하지 못한 소리가 {Math.floor(left / 1000)}초 있습니다. 창을 닫지 말고 ‘이어서 녹음’이나 ‘녹음 끝내기’를 눌러 주세요
+          </p>
+        )}
       </div>
 
       <div className="duo">
@@ -386,7 +430,7 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
           </button>
         )}
         {(state === "paused" || state === "off") && (
-          <button type="button" className="btn" onClick={state === "off" ? () => begin() : resume}>
+          <button type="button" className="btn" disabled={opening} onClick={state === "off" ? () => begin() : resume}>
             이어서 녹음
           </button>
         )}

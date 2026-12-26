@@ -13,6 +13,7 @@ from docx.oxml.ns import qn
 from docx.shared import Mm, Pt, RGBColor
 
 from .config import local_time
+from .records import outward
 from .work import speaker_label
 
 # Korean letters count as word characters, so the edges are "no digit here" instead of \b.
@@ -117,8 +118,9 @@ def build(record: dict[str, Any], options: Options, place: str = "") -> Sheet:
         )
         for u in record["utterances"]
     ]
-    gist = clean(paper["gist"]) if options.note and not options.checked else ""  # nobody checks the summary
-    title = record["title"] if paper is record else f"{paper['form']['name']}: {record['title']}"
+    title, gist = outward(record, record["form"], paper)
+    gist = clean(gist) if options.note and not options.checked else ""  # nobody checks the summary
+    title = title if paper is record else f"{paper['form']['name']}: {title}"
     return Sheet(clean(title), facts, gist, sections, said if options.transcript else [])
 
 

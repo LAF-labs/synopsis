@@ -19,7 +19,7 @@ from . import audit
 from .audio import MP3_PER_MS, RATE, AudioError, decode, encode_mp3, noisy, to_float
 from .db import Database, dumps, now
 from .directory import Directory, sign_out_gone
-from .records import FAILED, PAUSED, READY, SILENCE, WORKING, Store, correct
+from .records import FAILED, PAUSED, READY, SILENCE, WORKING, Store, correct, untitled
 from .speech.asr import SECOND, Desk
 from .speech.diarize import FRAME_MS, Turn, frame_energy, go_on_from, make_diarizer, segments, speech_map
 from .speech.vad import voiced
@@ -51,7 +51,12 @@ def checked_lines(store: Store, record_id: str) -> tuple[list[Line], dict[int, l
     """The lines of the note that a person has approved, and the utterances behind each."""
     form = json.loads(store.db.value("SELECT template FROM records WHERE id = ?", record_id))
     titles = {s["key"]: s["title"] for s in form["sections"]}
-    items = [i for i in store.items(record_id) if i["sheet"] == 0 and i["checked_at"]]
+    hidden = {r["id"] for r in store.db.all("SELECT id FROM utterances WHERE record_id = ? AND hidden = 1", record_id)}
+    items = [
+        i
+        for i in store.items(record_id)
+        if i["sheet"] == 0 and i["checked_at"] and not (i["cites"] and set(i["cites"]) <= hidden)
+    ]
     lines = []
     for n, i in enumerate(items, 1):
         who, due, when = (i["extra"].get(k, "") for k in ("who", "due", "when"))
@@ -492,8 +497,9 @@ class Workers:
             self._save_items(con, rid, 0, note, ids)
             con.execute(
                 "UPDATE records SET gist = ?, stale = 0, status = ?, step = '', progress = 1, error = '',"
-                " title = CASE WHEN titled = 0 AND ? != '' THEN ? ELSE title END, updated_at = ? WHERE id = ?",
-                (note.gist, READY, note.title, note.title, now(), rid),
+                " title = CASE WHEN titled = 1 THEN title WHEN ? != '' THEN ? WHEN unsaid = 1 THEN ? ELSE title END,"
+                " unsaid = 0, updated_at = ? WHERE id = ?",
+                (note.gist, READY, note.title, note.title, untitled(form), now(), rid),
             )
 
     def sheet(self, record: dict[str, Any], job: dict[str, Any]) -> None:
@@ -502,11 +508,27 @@ class Workers:
         form = self.store.db.value("SELECT template FROM sheets WHERE id = ?", number)
         if not form:
             raise Outdated
+        rid = record["id"]
+        said, ids_said = self._said(rid)
         note, ids = self._write(record, json.loads(form), another=True)
         with self.store.db.write() as con:
             self._still(con, job)
+            # People go on correcting while this is written
+            changed = self._said(rid)[0] != said
+            hidden = {
+                r["id"] for r in self.store.db.all("SELECT id FROM utterances WHERE record_id = ? AND hidden = 1", rid)
+            }
             self._save_items(con, record["id"], number, note, ids)
-            con.execute("UPDATE sheets SET gist = ?, stale = 0, error = '' WHERE id = ?", (note.gist, number))
+            con.execute(
+                "UPDATE sheets SET gist = ?, stale = ?, unsaid = ?, error = '' WHERE id = ?",
+                (note.gist, int(changed), int(bool(hidden & ids_said)), number),
+            )
+
+    def _said(self, rid: str) -> tuple[Any, set[int]]:
+        """All that a paper is written from, to tell whether it has changed since, and the utterances in it."""
+        lines, ids = transcript_lines(self.store, rid)
+        said = [(ids[x.number], x.speaker, x.text) for x in lines]
+        return (said, checked_lines(self.store, rid)), set(ids.values())
 
     def _write(
         self,

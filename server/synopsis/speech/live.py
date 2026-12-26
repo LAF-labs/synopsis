@@ -42,6 +42,8 @@ class LiveSession:
         self._follower: Follower | None = None
         self.captions = True
         self.closed = False
+        self._holder: tuple[str, object] | None = None  # the page that records, and its connection
+        self._gone: dict[str, int] = {}  # pages that another one took over from, and where their sound ends
         try:
             self._ear = Ear(store.cfg, max_seconds=14)
             diarizer = make_diarizer(store.cfg)
@@ -57,9 +59,23 @@ class LiveSession:
     def offset(self) -> int:
         return self._file.size
 
-    def feed(self, offset: int, data: bytes) -> int:
-        """Append samples that start at `offset`. Returns the new size, which the sender must match."""
+    def take(self, page: str, connection: object) -> int | None:
+        """This page records from now on. If another took over from it before, nothing changes, and it is told
+        where its sound ends: what follows there is not its own."""
         with self._lock:
+            if page in self._gone:
+                return self._gone[page]
+            if self._holder and self._holder[0] != page:
+                self._gone[self._holder[0]] = self._file.size
+            self._holder = (page, connection)
+            return None
+
+    def feed(self, offset: int, data: bytes, connection: object = None) -> int | None:
+        """Append samples that start at `offset`. Returns the new size, which the sender must match, or None
+        when another connection records now."""
+        with self._lock:
+            if connection is not (self._holder and self._holder[1]):
+                return None
             skip = self._file.size - offset
             if self.closed or skip < 0 or skip >= len(data):
                 return self._file.size
