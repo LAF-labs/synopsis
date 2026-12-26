@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import heapq
 import io
 import itertools
-import queue
 import re
 import threading
+import time
 import wave
 from collections.abc import Sequence
 from concurrent.futures import Future
@@ -21,6 +22,7 @@ from ..netguard import require_private
 from .models import model_path
 
 LIVE, BATCH, SECOND = 0, 1, 2  # a conversation going on right now is always served first
+QUIET = 30  # seconds without live speech after which recordings may take the whole machine
 
 # Whisper makes these up when it is given near silence.
 _INVENTED = {
@@ -144,16 +146,24 @@ def clean(text: str, seconds: float) -> str:
 
 
 class Desk:
-    """Owns the engine and serves requests one by one, live speech before recordings."""
+    """Owns the engine and serves requests, live speech before recordings.
+
+    One piece alone cannot keep the cores busy, so recordings are written down several pieces at a time. While
+    people record here it is one at a time, or their captions would come late. The library allows one recognizer
+    to be used by several threads.
+    """
 
     def __init__(self, cfg: Config):
         self._cfg = cfg
         self._engine: Engine | None = None
         self._second: Engine | None = None
-        self._queue: queue.PriorityQueue = queue.PriorityQueue()
+        self._waiting: list[tuple] = []  # a heap
         self._order = itertools.count()
-        self._thread: threading.Thread | None = None
-        self._start = threading.Lock()
+        self._news = threading.Condition()  # guards the heap and the counts below
+        self._threads = 0
+        self._busy = 0
+        self._live_at = -float(QUIET)
+        self._elsewhere = cfg.asr == "openai"  # live speech loses nothing to recordings on this machine
         # Loading takes a while, and a live recording must not wait for it or for the other model
         self._load, self._load_second = threading.Lock(), threading.Lock()
 
@@ -182,21 +192,38 @@ class Desk:
     ) -> Future[str]:
         """Priority SECOND asks the second model."""
         future: Future[str] = Future()
-        self._queue.put((priority, next(self._order), future, samples, tuple(terms), other_language))
-        with self._start:
-            if self._thread is None:
-                self._thread = threading.Thread(target=self._work, name="speech", daemon=True)
-                self._thread.start()
+        with self._news:
+            if priority == LIVE:
+                self._live_at = time.monotonic()
+            heapq.heappush(self._waiting, (priority, next(self._order), future, samples, tuple(terms), other_language))
+            if self._threads < self._cfg.asr_at_once:
+                self._threads += 1
+                threading.Thread(target=self._work, name=f"speech-{self._threads}", daemon=True).start()
+            self._news.notify()
         return future
+
+    def _next(self) -> tuple:
+        with self._news:
+            while True:
+                rest = QUIET - (time.monotonic() - self._live_at)
+                alone = rest > 0 and not self._elsewhere
+                if self._waiting and (not self._busy or not alone or self._waiting[0][0] == LIVE):
+                    self._busy += 1
+                    return heapq.heappop(self._waiting)
+                self._news.wait(rest if self._waiting and rest > 0 else None)
 
     def _work(self) -> None:
         while True:
-            priority, _, future, samples, terms, other_language = self._queue.get()
-            if not future.set_running_or_notify_cancel():
-                continue
+            priority, _, future, samples, terms, other_language = self._next()
             try:
+                if not future.set_running_or_notify_cancel():
+                    continue
                 engine = self.second if priority == SECOND else self.engine
                 text = engine.transcribe(samples, terms, other_language)
                 future.set_result(clean(text, len(samples) / RATE))
             except BaseException as e:
                 future.set_exception(e)
+            finally:
+                with self._news:
+                    self._busy -= 1
+                    self._news.notify()

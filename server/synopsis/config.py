@@ -36,6 +36,8 @@ class Config:
     second: str = field(default_factory=lambda: _env("SECOND", "auto"))
     # Speakers: auto | nemotron | pyannote
     diarizer: str = field(default_factory=lambda: _env("DIARIZER", "auto"))
+    # Pieces of sound written down side by side. Never more than one while somebody records on this machine.
+    asr_at_once: int = field(default_factory=lambda: max(1, int(_env("ASR_AT_ONCE", "4"))))
     threads: int = field(default_factory=lambda: int(_env("THREADS", str(max(1, (os.cpu_count() or 2) - 1)))))
 
     # Writing: any server that speaks the OpenAI chat API (vLLM, llama.cpp, Ollama...)
@@ -43,6 +45,8 @@ class Config:
     llm_model: str = field(default_factory=lambda: _env("LLM_MODEL", "local"))
     llm_key: str = field(default_factory=lambda: _env("LLM_KEY", ""))
     llm_context: int = field(default_factory=lambda: int(_env("LLM_CONTEXT", "16384")))
+    # Requests the model server takes side by side. More than it has room for makes everything slower.
+    llm_at_once: int = field(default_factory=lambda: max(1, int(_env("LLM_AT_ONCE", "1"))))
     llm_timeout: float = field(default_factory=lambda: float(_env("LLM_TIMEOUT", "900")))
 
     # Company accounts: Active Directory or another LDAP server in the building. Always encrypted.

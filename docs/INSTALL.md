@@ -11,6 +11,13 @@
 
 한 시간짜리 시험 회의는 같은 CPU 장비에서 받아쓰기에 40분, 정리에 46분, 대목 소제목에 74분이 걸렸습니다. 긴 대화를 자주 다루면 GPU가 필요합니다.
 
+그 뒤에 처리 순서와 방법을 바꿔 더 빨라졌습니다. 같은 급의 CPU 4코어에서 예시 대화를 처리한 시간입니다. 한 시간짜리로는 다시 재지 못했습니다.
+
+| 대화 | 받아쓰기 | 정리까지 | 다시 듣기와 소제목까지 |
+|---|---|---|---|
+| 회의 2분 | 46초 → 29초 | 310초 → 160초 | 405초 → 269초 |
+| 법률 상담 2분 14초 | 48초 → 39초 | 263초 → 172초 | 358초 → 279초 |
+
 3시간짜리 녹음을 처리할 때 서버가 쓴 메모리는 약 2.2GB였습니다(모델을 뺀 값).
 
 위의 구성은 시험용입니다. 실제로 쓰려면 GPU와 더 큰 모델이 필요하다고 봅니다. 4B 모델은 뜻을 바꿔 적는 일이 있었습니다.
@@ -90,9 +97,11 @@ Active Directory나 다른 LDAP 서버의 아이디와 비밀번호로 들어올
 | `SYNOPSIS_LLM_URL` | `http://127.0.0.1:8080/v1` | 언어 모델 서버 (OpenAI 방식, JSON 스키마 응답 지원) |
 | `SYNOPSIS_LLM_MODEL`, `SYNOPSIS_LLM_KEY` | `local`, 없음 | 모델 이름과 접속 키 |
 | `SYNOPSIS_LLM_CONTEXT` | `16384` | 모델이 한 번에 읽는 길이. 크면 긴 대화를 나누지 않고 정리합니다 |
+| `SYNOPSIS_LLM_AT_ONCE` | `1` | 긴 대화의 여러 부분을 모델에 함께 묻는 수. 아래 ‘긴 대화를 빨리 정리하기’를 보세요 |
 | `SYNOPSIS_LLM_TIMEOUT` | `900` | 모델이 이만큼 아무 말이 없으면 그만 기다림(초) |
 | `SYNOPSIS_ASR` | `whisper` | `whisper`, `qwen3`, `openai`(GPU 전사 서버) |
 | `SYNOPSIS_ASR_URL`, `SYNOPSIS_ASR_MODEL` | 없음, `whisper-large-v3` | `openai`일 때의 서버 |
+| `SYNOPSIS_ASR_AT_ONCE` | `4` | 함께 받아쓰는 조각 수. 하나 늘 때마다 메모리를 약 250MB 더 씁니다. 이 장비에서 받아쓸 때는 누가 녹음하는 동안 하나씩만 합니다 |
 | `SYNOPSIS_SECOND` | `auto` | 숫자를 다시 들을 모델. `auto`는 받아쓰기에 쓰지 않은 쪽, 그 밖에 `whisper`, `qwen3`, `off` |
 | `SYNOPSIS_LDAP_URL` | 없음 | 회사 계정 서버. `ldaps://dc.corp.local`. 암호화하지 않는 `ldap://`는 받지 않습니다 |
 | `SYNOPSIS_LDAP_BASE`, `SYNOPSIS_LDAP_USER`, `SYNOPSIS_LDAP_PASSWORD` | 없음 | 찾을 곳과 조회 계정 |
@@ -109,6 +118,15 @@ Active Directory나 다른 LDAP 서버의 아이디와 비밀번호로 들어올
 | `SYNOPSIS_MAX_UPLOAD_MB` | `2048` | 올릴 수 있는 파일 크기 |
 | `SYNOPSIS_INSECURE_HTTP` | `0` | HTTPS 없이 localhost에서 시험할 때만 `1` |
 | `SYNOPSIS_ALLOW_PUBLIC_MODELS` | `0` | 외부 모델 서버를 허용합니다. 대화가 밖으로 나갑니다 |
+
+### 긴 대화를 빨리 정리하기
+
+긴 대화는 여러 부분으로 나눠 정리합니다. 모델 서버가 요청 여러 개를 함께 받을 수 있으면 `SYNOPSIS_LLM_AT_ONCE`를 그 수로 올리세요.
+
+- vLLM: 그대로 여러 요청을 받습니다.
+- llama.cpp: `-np`를 같은 수로, `-c`를 `SYNOPSIS_LLM_CONTEXT`의 그 수만큼 곱한 값으로 켭니다. 메모리를 그만큼 더 씁니다. Docker에서는 `.env`에 `SYNOPSIS_LLM_AT_ONCE=4`와 `WRITER_CONTEXT=65536`을 적습니다.
+
+서버가 받을 수 있는 것보다 크게 적으면 빨라지지 않고, 녹음하면서 쓰는 소제목과 번역이 늦어집니다.
 
 ## 돌보기
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from .llm import Writer
@@ -61,17 +62,17 @@ def find_passages(writer: Writer, lines: Sequence[Line], begin: int = 1) -> Iter
     """Cut a finished talk where the subject changes, part by part, each with the number of its last line.
 
     `begin`: the line to go on from. Those before it still count when a point is checked."""
-    passages: dict[str, Any] = {"type": "array", "items": _PASSAGE}
-    schema = {
-        "type": "object",
-        "additionalProperties": False,
-        "required": ["passages"],
-        "properties": {"passages": passages},
-    }
-    for part in split([x for x in lines if x.number >= begin], min(PART, writer.budget), overlap=0):
+
+    def cut(part: list[Line]) -> tuple[list[Passage], int]:
         # Told how many, small models neither stop after the first nor put a heading over every line.
         some = min(6, max(1, round(len(part) / 6)))
-        passages |= {"minItems": (some + 1) // 2, "maxItems": some}
+        passages = {"type": "array", "items": _PASSAGE, "minItems": (some + 1) // 2, "maxItems": some}
+        schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["passages"],
+            "properties": {"passages": passages},
+        }
         prompt = (
             f"다음 대화를 처음부터 끝까지, 이야기의 주제가 바뀌는 곳에서 {some}대목 안팎으로 나누세요. 짧은 인사나 맞장구만으로 대목을 만들지 않습니다."
             f" first는 그 대목이 시작하는 발언 번호입니다. {_RULES}\n\n대화:\n{transcript(part)}"
@@ -85,7 +86,10 @@ def find_passages(writer: Writer, lines: Sequence[Line], begin: int = 1) -> Iter
         mine = sorted({p.first: p for p in reversed(mine)}.values(), key=lambda p: p.first)
         if mine:
             mine[0].first = numbers[0]  # nothing is left without a heading
-        yield mine, numbers[-1]
+        return mine, numbers[-1]
+
+    parts = split([x for x in lines if x.number >= begin], min(PART, writer.budget), overlap=0)
+    yield from writer.side_by_side(partial(cut, part) for part in parts)
 
 
 def next_passage(writer: Writer, lines: Sequence[Line], before: str) -> tuple[bool, Passage] | None:

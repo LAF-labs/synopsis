@@ -61,7 +61,12 @@ class FakeDiarizer:
         return [(a, min(ms, a + 2500), i % (speakers or 2)) for i, a in enumerate(range(0, ms, 2500))]
 
 
-class FakeWriter:
+class OneByOne:
+    def side_by_side(self, tasks):
+        return (task() for task in tasks)
+
+
+class FakeWriter(OneByOne):
     """Fills every section with one line that cites the third utterance, and gets one number wrong."""
 
     budget = 5000
@@ -122,7 +127,9 @@ def fake_services(folder, monkeypatch=None, **overrides):
     from synopsis import work
     from synopsis.speech import live
 
-    svc = build_services(Config(data_dir=folder / "data", key_file=folder / "key", insecure_http=True, **overrides))
+    svc = build_services(
+        Config(data_dir=folder / "data", key_file=folder / "key", insecure_http=True, **{"asr_at_once": 1} | overrides)
+    )
     svc.desk._engine, svc.desk._second = FakeEngine(), FakeSecond(svc.db)
     svc.writer = svc.workers.writer = FakeWriter()
 

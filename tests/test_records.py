@@ -15,7 +15,7 @@ from starlette.websockets import WebSocketDisconnect
 from synopsis.cli import backup
 from synopsis.companion import Companion
 from synopsis.records import _settled, _split_other, correct
-from synopsis.speech.asr import Desk, clean
+from synopsis.speech.asr import BATCH, LIVE, QUIET, Desk, clean
 from synopsis.speech.diarize import go_on_from
 from synopsis.work import checked_lines, transcript_lines
 from synopsis.writer.llm import WriterError
@@ -405,6 +405,39 @@ def test_one_speech_model_does_not_wait_for_the_other(svc, monkeypatch):
     assert desk.engine == "whisper" and time.monotonic() - began < 1
     done.set()
     other.join()
+
+
+def test_recordings_take_the_whole_machine_only_while_nobody_records():
+    now, most, lock, gate = 0, 0, threading.Lock(), threading.Event()
+
+    class Engine:
+        def transcribe(self, samples, terms, other=""):
+            nonlocal now, most
+            with lock:
+                now += 1
+                most = max(most, now)
+            gate.wait(0.05)
+            with lock:
+                now -= 1
+            return terms[0]
+
+    def heard(desk, *kinds):
+        nonlocal most
+        most = 0
+        asked = [desk.submit(np.zeros(16000), [f"말 {n}"], kind) for n, kind in enumerate(kinds)]
+        assert [f.result(5) for f in asked] == [f"말 {n}" for n in range(len(kinds))]
+        return most
+
+    desk = Desk(SimpleNamespace(asr="whisper", second="off", asr_at_once=3))
+    desk._engine = Engine()
+    assert heard(desk, *[BATCH] * 9) == 3
+    assert heard(desk, LIVE, *[BATCH] * 6) == 1
+    assert heard(desk, *[BATCH] * 6) == 1  # somebody spoke a moment ago
+    desk._live_at -= QUIET
+    assert heard(desk, *[BATCH] * 9) == 3
+    away = Desk(SimpleNamespace(asr="openai", second="off", asr_at_once=3))
+    away._engine = Engine()
+    assert heard(away, LIVE, *[BATCH] * 8) == 3
 
 
 def test_a_seventeenth_voice_can_be_chosen(boss, svc, record):
@@ -839,6 +872,22 @@ def test_a_new_recording_goes_before_the_second_listening(svc, boss):
     settle(boss, rids[1])
     heard_twice(boss, rids[1])
     assert order == ["speech"] * 6 + ["listen"] + ["speech"] * 6 + ["listen"] * 11
+
+
+def test_the_second_listening_waits_for_a_paper_that_is_being_written(svc, boss):
+    """On one machine the two would slow each other down, and people wait for the paper."""
+    svc.writer.hold.clear()
+    rid, heard = start(boss), svc.desk._second.transcribe
+    during = []
+    svc.desk._second.transcribe = lambda *a: (during.append(svc.writer.hold.is_set()), heard(*a))[1]
+    boss.post(f"/api/records/{rid}/upload", content=wav(15))
+    until(lambda: boss.get(f"/api/records/{rid}/status").json()["step"] == "note")
+    time.sleep(0.3)
+    assert not during
+    svc.writer.hold.set()
+    settle(boss, rid)
+    heard_twice(boss, rid)  # soon after, and not at the next look half a minute later
+    assert during == [True] * 6
 
 
 def test_people_take_turns(svc, boss, join):
