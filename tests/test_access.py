@@ -1,7 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
 import pytest
 from conftest import PASSWORD, settle, start, wav
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
+from synopsis.auth import Brake
 
 
 def refused(client, rid: str, **more) -> int:
@@ -125,3 +129,52 @@ def test_access_log_notices_changes(boss, svc, record):
 def test_wrong_input_is_not_echoed(boss):
     r = boss.post("/api/admin/users", json={"login": "한글", "name": "x", "password": "my secret pw 1"})
     assert r.status_code == 422 and "secret" not in r.text
+
+
+def test_the_present_password_cannot_be_guessed_from_an_open_page(app, boss, svc):
+    tell = lambda n: boss.post("/api/password", json={"current": f"guess {n}", "new": "another 77"}).status_code  # noqa: E731
+    assert [tell(n) for n in range(7)] == [422] * 5 + [429] * 2
+    assert svc.db.value("SELECT count(*) FROM audit WHERE action = 'login_failed'") == 5
+    assert TestClient(app).post("/api/login", json={"login": "boss", "password": PASSWORD}).status_code == 200
+
+
+def test_signing_in_does_not_wipe_out_what_was_tried_on_others():
+    brake = Brake()
+    enter = lambda login: brake.attempt(*brake.sign_in(login, "a"))  # noqa: E731
+    for n in range(19):
+        assert not enter(f"someone {n}")
+    assert not enter("lee")
+    brake.signed_in("lee", "a")
+    assert not enter("nobody") and enter("lee")  # twenty from this address
+    assert not brake.attempt(*brake.sign_in("lee", "b"))
+
+
+def test_ones_own_mistypes_are_forgiven_and_old_ones_forgotten(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr("synopsis.auth.time.monotonic", lambda: clock[0])
+    brake = Brake()
+    enter = lambda: brake.attempt(*brake.sign_in("Kim", "a"))  # noqa: E731
+    for _ in range(3):  # four mistypes and then right, again and again
+        assert [enter() for _ in range(5)] == [0] * 5
+        brake.signed_in("kim", "a")
+    for _ in range(100):  # one mistype an hour, by people who then give up
+        assert not enter()
+        clock[0] += Brake.FORGET
+    assert [enter() for _ in range(6)] == [0] * 5 + [30]
+
+
+def test_many_guesses_at_once_do_not_all_pass(boss):
+    guess = lambda n: boss.post("/api/password", json={"current": f"guess {n}", "new": "another 77"}).status_code  # noqa: E731
+    with ThreadPoolExecutor(12) as pool:
+        codes = sorted(pool.map(guess, range(12)))
+    assert codes == [422] * 5 + [429] * 7
+
+
+def test_a_company_server_that_is_away_is_not_a_wrong_password(app, boss, svc, monkeypatch):
+    def away(*_):
+        raise OSError
+
+    monkeypatch.setattr(svc, "directory", SimpleNamespace(sign_in=away))
+    client = TestClient(app)
+    codes = {client.post("/api/login", json={"login": "kim", "password": "right 777"}).status_code for _ in range(8)}
+    assert codes == {503}

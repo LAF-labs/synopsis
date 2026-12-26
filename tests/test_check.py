@@ -1,5 +1,5 @@
 import pytest
-from synopsis.writer.check import misheard, missing_numbers, numbers, spoken_numbers, unsaid, written_numbers
+from synopsis.writer.check import _shown, misheard, missing_numbers, numbers, spoken_numbers, unsaid, written_numbers
 
 
 @pytest.mark.parametrize(
@@ -150,3 +150,14 @@ def test_numbers_that_can_be_nothing_else(said, sure):
 )
 def test_two_hearings(text, other, doubt):
     assert misheard(text, other) == doubt
+
+
+def test_numbers_are_shown_as_they_were_said():
+    assert [_shown(n) for n in (5, 0.25, 36.55, 123456.75, 1234567.5, 2e6)] == [
+        "5",
+        "0.25",
+        "36.55",
+        "123456.75",
+        "1,234,567.5",
+        "2,000,000",
+    ]

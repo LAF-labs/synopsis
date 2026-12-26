@@ -121,23 +121,31 @@ def _company_user(svc: Svc, log: Log, login: str, password: str) -> dict | None:
     return user
 
 
+def _not_too_often(wait: int) -> None:
+    if wait:
+        raise HTTPException(429, f"비밀번호를 여러 번 틀렸습니다. {wait}초 뒤에 다시 해 주세요.")
+
+
 @router.post("/login")
 def login(body: SignIn, request: Request, response: Response, svc: Svc, log: Log) -> dict:
     began, name = time.monotonic(), body.login.strip()
-    keys = (f"login:{name.lower()[:40]}", f"ip:{request.client.host if request.client else ''}")
-    if wait := svc.brake.wait(*keys):
-        raise HTTPException(429, f"비밀번호를 여러 번 틀렸습니다. {wait}초 뒤에 다시 해 주세요.")
+    address = request.client.host if request.client else ""
+    keys = svc.brake.sign_in(name, address)
+    _not_too_often(svc.brake.attempt(*keys))
     user = auth.sign_in(svc.db, name, body.password)
     # An account of Synopsis itself is never handed to a company account with the same login.
     if not user and svc.directory and not svc.db.value("SELECT 1 FROM users WHERE login = ? AND directory = ''", name):
-        user = _company_user(svc, log, name, body.password)
+        try:
+            user = _company_user(svc, log, name, body.password)
+        except HTTPException:  # the password was not wrong
+            svc.brake.take_back(*keys)
+            raise
     if not user:
-        svc.brake.failed(*keys)
         log(None, "login_failed", detail=name[:40])
         if svc.directory:  # how long it took would tell which logins exist, and where
             time.sleep(max(0.0, FAILS_AFTER - (time.monotonic() - began)))
         raise HTTPException(401, "아이디나 비밀번호가 맞지 않습니다.")
-    svc.brake.passed(*keys)
+    svc.brake.signed_in(name, address)
     log(user, "login")
     _cookie(response, svc, auth.start_session(svc.db, user["id"]))
     return {"ok": True}
@@ -210,9 +218,8 @@ def company_back(request: Request, svc: Svc, log: Log, code: str = "", state: st
         return _refused("again")  # another browser, another site, or too late
     if error or not code:
         key = f"company:{request.client.host if request.client else ''}"
-        if not svc.brake.wait(key):  # anyone can come here with an error, as often as they like
+        if not svc.brake.attempt(key):  # anyone can come here with an error, as often as they like
             log(None, "login_failed", detail="회사 로그인 서버에서 거절하거나 취소함")
-            svc.brake.failed(key)
         return _refused("no" if error == "access_denied" else "again")
     try:
         person, kept = svc.sso.sign_in(code, secret, _back(request, svc))
@@ -241,8 +248,12 @@ def company_back(request: Request, svc: Svc, log: Log, code: str = "", state: st
 def password(body: NewPassword, request: Request, user: SignedIn, svc: Svc, log: Log) -> dict:
     if user["company"]:
         raise HTTPException(409, "회사 계정의 비밀번호는 여기서 바꿀 수 없습니다.")
+    key = f"password:{user['id']}"  # of its own: whoever sits at an open page must not lock its owner out
+    _not_too_often(svc.brake.attempt(key))
     if not auth.sign_in(svc.db, user["login"], body.current):
+        log(user, "login_failed", detail="비밀번호 바꾸기에서 지금 비밀번호가 틀림")
         raise HTTPException(422, "지금 비밀번호가 맞지 않습니다.")
+    svc.brake.passed(key)
     if body.new == body.current:
         raise HTTPException(422, "지금과 다른 비밀번호를 쓰세요.")
     _checked(body.new, user["login"])

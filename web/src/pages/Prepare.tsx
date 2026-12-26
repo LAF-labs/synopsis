@@ -99,7 +99,14 @@ export function PreparePage({ templateId }: { templateId: string }) {
       if (way === "file" && file) {
         setProgress(0);
         const id = await create(file.lastModified / 1000);
-        await upload(`/records/${id}/upload`, file, setProgress);
+        try {
+          await upload(`/records/${id}/upload`, file, setProgress);
+        } catch (e) {
+          // Mostly the record is gone already. But if only the answer was lost, the file is in it.
+          const { status } = await api.get<{ status: string }>(`/records/${id}/status`).catch(() => ({ status: "" }));
+          if (status === "new") await api.delete(`/records/${id}`).catch(() => {});
+          if (status === "" || status === "new") throw e;
+        }
         go(`/record/${id}`);
       } else {
         await mic.stop();

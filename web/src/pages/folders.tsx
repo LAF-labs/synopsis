@@ -25,6 +25,7 @@ export function FolderForm({ folder, onDone, onClose }: { folder?: Folder; onDon
       say("폴더를 없앴습니다");
       go("/");
       onDone();
+      onClose(); // the page stays, and would open this again for the next folder
     }, fail);
   if (doomed)
     return (

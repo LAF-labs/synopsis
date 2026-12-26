@@ -42,35 +42,66 @@ def password_problem(password: str, login: str) -> str | None:
 
 
 class Brake:
-    """After 5 wrong passwords for a login or an address, wait longer and longer."""
+    """After 5 wrong passwords for a login, or 20 from an address that many people may share, wait longer and longer."""
 
-    FREE = 5
+    FREE, FREE_THERE = 5, 20
     MAX_WAIT = 15 * 60
+    FORGET = 3600  # one is forgotten in this time: a mistype now and then must not add up for ever
 
     def __init__(self) -> None:
         self._fails: dict[str, tuple[int, float]] = {}
         self._lock = threading.Lock()
 
-    def wait(self, *keys: str) -> int:
-        with self._lock:
-            left = 0.0
-            for key in keys:
-                count, last = self._fails.get(key, (0, 0.0))
-                if count >= self.FREE:
-                    left = max(left, last + min(self.MAX_WAIT, 30 * 2 ** (count - self.FREE)) - time.monotonic())
-            return max(0, int(left + 0.999))
+    def _count(self, key: str) -> int:
+        count, last = self._fails.get(key, (0, 0.0))
+        return max(0, count - int((time.monotonic() - last) / self.FORGET))
 
-    def failed(self, *keys: str) -> None:
-        with self._lock:
-            if len(self._fails) > 10_000:
-                self._fails.clear()
-            for key in keys:
-                self._fails[key] = (self._fails.get(key, (0, 0))[0] + 1, time.monotonic())
+    def _left(self, key: str) -> float:
+        over = self._count(key) - (self.FREE_THERE if key.startswith("ip:") else self.FREE)
+        if over < 0:
+            return 0.0
+        return self._fails[key][1] + min(self.MAX_WAIT, 30 * 2 ** min(over, 10)) - time.monotonic()
 
-    def passed(self, *keys: str) -> None:
+    def attempt(self, *keys: str) -> int:
+        """Seconds to wait, or 0: go on. It counts as failed until it is taken back, or many at once would all pass."""
+        with self._lock:
+            wait = max(0, int(max(map(self._left, keys)) + 0.999))
+            if not wait:
+                if len(self._fails) > 10_000:
+                    self._fails.clear()
+                for key in keys:
+                    self._fails[key] = (self._count(key) + 1, time.monotonic())
+            return wait
+
+    def take_back(self, *keys: str) -> None:
         with self._lock:
             for key in keys:
-                self._fails.pop(key, None)
+                self._less(key, 1)
+
+    def _less(self, key: str, times: int) -> None:
+        if self._count(key) > times:
+            count, last = self._fails[key]
+            self._fails[key] = (count - times, last)
+        else:
+            self._fails.pop(key, None)
+
+    def passed(self, key: str) -> None:
+        with self._lock:
+            self._fails.pop(key, None)
+
+    @staticmethod
+    def sign_in(login: str, address: str) -> tuple[str, str, str]:
+        login = login.lower()[:40]
+        return f"login:{login}", f"ip:{address}", f"{login}@{address}"
+
+    def signed_in(self, login: str, address: str) -> None:
+        """Takes back this person's own mistypes. What this address tried on others still counts: otherwise
+        anyone with an account could go on guessing for ever by signing in now and then."""
+        own, there, mine = self.sign_in(login, address)
+        with self._lock:
+            self._less(there, self._count(mine))
+            self._fails.pop(own, None)
+            self._fails.pop(mine, None)
 
 
 def create_user(db: Database, login: str, name: str, password: str, role: str, must_change: bool) -> str:

@@ -1011,3 +1011,48 @@ def test_a_record_from_a_loud_room_says_so(boss):
     noise = np.random.default_rng(1).normal(0, 1, len(beat))
     assert upload(beat + 20 * noise) == 0
     assert upload(beat + 1500 * noise) == 1
+
+
+def test_an_upload_that_fails_leaves_no_record(app, boss, svc, monkeypatch):
+    def full(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    rid = start(boss)
+    with monkeypatch.context() as patch:
+        patch.setattr("synopsis.vault.SealedFile.append", full)
+        with pytest.raises(OSError, match="space"):
+            boss.post(f"/api/records/{rid}/upload", content=wav(3))
+    assert not svc.db.value("SELECT 1 FROM records")
+
+
+def test_a_record_that_never_got_a_sound_goes_after_a_day(boss, svc):
+    _bare, noted, heard, fresh = (start(boss) for _ in range(4))
+    boss.post(f"/api/records/{noted}/notes", json={"kind": "memo", "at_ms": 0, "text": "물어볼 것"})
+    with svc.store.sealed(svc.db.one("SELECT * FROM records WHERE id = ?", heard), "live", create=True) as f:
+        f.append(b"\0" * 100)
+    svc.db.run("UPDATE records SET updated_at = 0 WHERE id != ?", fresh)
+    svc.workers.sweep()
+    assert {r["id"] for r in svc.db.all("SELECT id FROM records")} == {noted, heard, fresh}
+
+
+def test_replacing_a_word_does_not_pass_over_a_part_that_is_not_written_yet(boss, svc, record):
+    rid = record["id"]
+    svc.store.touch(rid, joined_ms=record["utterances"][3]["start_ms"])
+    swap = lambda old: boss.post(f"/api/records/{rid}/replace", json={"old": old, "new": "바꾼 말", "remember": True})  # noqa: E731
+    refused = swap("문서")  # only in the fourth line
+    assert refused.status_code == 409 and "다시 시도" in refused.json()["detail"]
+    assert not svc.store.corrections()
+    assert swap("결제").status_code == 200
+    fine = boss.post(f"/api/records/{rid}/replace", json={"old": "금요", "new": "금요일"})
+    assert fine.status_code == 200  # it is right there already
+
+
+def test_a_page_never_sees_old_words_as_final(svc, record, monkeypatch):
+    """What is still being written is read before the words: if it ends in between, the page asks once more."""
+    store, order = svc.store, []
+    ask, pending = store.db.all, store.pending
+    monkeypatch.setattr(store, "pending", lambda rid: (order.append("pending"), pending(rid))[1])
+    monkeypatch.setattr(store.db, "all", lambda sql, *a: (order.append(sql), ask(sql, *a))[1])
+    row = store.db.one("SELECT * FROM records WHERE id = ?", record["id"])
+    store.full(row | {"access": "own"})
+    assert order.index("pending") < next(i for i, sql in enumerate(order) if "FROM utterances" in sql)

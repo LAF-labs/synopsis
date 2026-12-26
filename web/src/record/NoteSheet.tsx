@@ -3,7 +3,7 @@ import { Menu } from "../parts/Menu";
 import { api } from "../api";
 import { clock, whoDue } from "../format";
 import { Icon } from "../parts/Icon";
-import { say } from "../parts/toast";
+import { fail, say } from "../parts/toast";
 import type { Extra, Item, RecordData, Section } from "../types";
 
 type Act = (work: Promise<unknown>, done?: string) => Promise<boolean>;
@@ -145,7 +145,7 @@ function Part({ section, record, locked, sheet, items: all, writing, lit, onPick
     try {
       await navigator.clipboard.writeText(lines.map((l) => `- ${l}`).join("\n"));
       say("복사했습니다");
-      void api.post(`/records/${record.id}/copied`).catch(() => {});
+      void api.post(`/records/${record.id}/copied`).catch(fail);
     } catch {
       say("복사하지 못했습니다. 글을 직접 골라 복사해 주세요");
     }

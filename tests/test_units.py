@@ -1,19 +1,25 @@
 import asyncio
+import io
 import itertools
 import json
 import re
 import socket
+import tarfile
+from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import numpy as np
 import pytest
 from synopsis import config, netguard
 from synopsis.audio import RATE, noisy
+from synopsis.cli import models
 from synopsis.config import Config, local_time
 from synopsis.export import mask
 from synopsis.relay import open_way
 from synopsis.speech.asr import clean
 from synopsis.speech.diarize import FRAME_MS, Pyannote, join_alike, segments, speech_map
+from synopsis.speech.models import MODELS
 from synopsis.writer.llm import Writer, WriterError
 from synopsis.writer.notes import (
     CHANGED,
@@ -45,6 +51,9 @@ def test_private_servers_are_allowed(url):
 def test_public_servers_are_refused(url):
     with pytest.raises(netguard.PublicAddressError):
         netguard.require_private(url)
+
+
+ROOT = Path(__file__).parent.parent
 
 
 def test_public_servers_need_a_decision(monkeypatch):
@@ -463,3 +472,49 @@ def test_speakers_are_told_apart_in_another_process(monkeypatch, tmp_path):
     child.write_text("#!/bin/sh\necho 0.5\nexit 1\n")
     with pytest.raises(RuntimeError, match="화자를 구분하지 못했습니다"):
         diarizer.turns(np.zeros(500_000), 0, steps.append)
+
+
+def test_an_empty_setting_is_no_setting(monkeypatch):
+    for name in ("LLM_TIMEOUT", "SECOND", "THREADS", "SESSION_HOURS"):
+        monkeypatch.setenv(f"SYNOPSIS_{name}", " ")
+    assert (Config().second, Config().session_hours) == ("auto", 10) and Config().threads >= 1
+    monkeypatch.setenv("SYNOPSIS_SESSION_HOURS", "3")
+    assert Config().session_hours == 3
+
+
+def test_every_setting_can_be_given_to_docker():
+    """Or the manual says that Docker decides it."""
+    manual = (ROOT / "docs/INSTALL.md").read_text()
+    compose = (ROOT / "deploy/compose.yaml").read_text() + (ROOT / "deploy/Dockerfile").read_text()
+    names = set(re.findall(r"SYNOPSIS_[A-Z_]+", manual))
+    assert len(names) > 20
+    assert not {n for n in names if n not in compose} - {"SYNOPSIS_INSECURE_HTTP", "SYNOPSIS_ALLOW_PUBLIC_MODELS"}
+
+
+class Reply(io.BytesIO):
+    def __init__(self, data: bytes, size: int):
+        super().__init__(data)
+        self.headers = {"Content-Length": str(size)}
+
+
+@pytest.mark.parametrize("name", ["vad", "whisper"])
+def test_a_model_that_was_cut_off_does_not_pass_for_one(tmp_path, monkeypatch, name):
+    model = MODELS[name]
+    data = b"model"
+    if model.url.endswith(".tar.bz2"):
+        packed = io.BytesIO()
+        with tarfile.open(fileobj=packed, mode="w:bz2") as archive:
+            entry = tarfile.TarInfo(model.path)
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+        data = packed.getvalue()
+    monkeypatch.setenv("SYNOPSIS_MODELS_DIR", str(tmp_path))
+    get = lambda some: monkeypatch.setattr("urllib.request.urlopen", lambda _: Reply(some, len(data)))  # noqa: E731
+    get(data[:-3])
+    with pytest.raises(SystemExit, match="다 받지 못했습니다"):
+        models(SimpleNamespace(names=[name]))
+    assert not list(tmp_path.iterdir())
+    get(data)
+    models(SimpleNamespace(names=[name]))
+    assert (tmp_path / model.path).read_bytes() == b"model"
+    assert [p.name for p in tmp_path.iterdir()] == [Path(model.path).parts[0]]
