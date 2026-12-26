@@ -2,7 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { clock, heading } from "../format";
 import { Bar } from "../parts/Bar";
-import { Icon } from "../parts/Icon";
+import { Composer } from "../parts/Composer";
 import { useShelf } from "../parts/Shell";
 import { fail } from "../parts/toast";
 import { Link, MOVED, go } from "../router";
@@ -111,39 +111,8 @@ export function AskPage({ folderId }: { folderId: string }) {
             ))}
           </div>
         )}
-        <Question value={question} set={setQuestion} onSend={send} busy={!!busy} main />
+        <Composer name="질문" action="묻기" value={question} set={setQuestion} onSend={send} busy={!!busy} main />
       </div>
     </main>
-  );
-}
-
-/** The box a question is written in. Enter sends it. */
-export function Question({ value, set, onSend, busy, main }: {
-  value: string;
-  set: (value: string) => void;
-  onSend: (e: FormEvent) => void;
-  busy: boolean;
-  main?: boolean; // the one thing this page is for
-}) {
-  return (
-    <form onSubmit={onSend}>
-      <textarea
-        aria-label="질문"
-        placeholder="질문"
-        rows={1}
-        autoFocus={main}
-        maxLength={500}
-        value={value}
-        onChange={(e) => set(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
-          e.preventDefault();
-          if (!busy) onSend(e);
-        }}
-      />
-      <button className={main ? "btn icon main-action" : "btn icon"} aria-label="묻기" disabled={busy || value.trim().length < 2}>
-        <Icon name="send" />
-      </button>
-    </form>
   );
 }

@@ -6,6 +6,7 @@ import { Bar, Choice } from "../parts/Bar";
 import { useShelf } from "../parts/Shell";
 import { Told, consent } from "../parts/Told";
 import { fail, say } from "../parts/toast";
+import { HowMany } from "../record/dialogs";
 import { hand } from "../recorder/handoff";
 import { type Source, listen, microphones } from "../recorder/microphone";
 import { Room } from "../recorder/room";
@@ -199,16 +200,7 @@ export function PreparePage({ templateId }: { templateId: string }) {
                 </div>
               )}
               <div className="pair">
-                <div className="field">
-                  <label htmlFor="speakers">말하는 사람 수</label>
-                  <select id="speakers" className="input" value={speakers} onChange={(e) => setSpeakers(Number(e.target.value))}>
-                    {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
-                      <option key={n} value={n}>
-                        {n ? `${n}명` : "모름"}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <HowMany value={speakers} set={setSpeakers} />
                 <div className="field">
                   <label htmlFor="language">함께 쓰는 외국어</label>
                   <select id="language" className="input" value={language} onChange={(e) => setLanguage(e.target.value)}>
@@ -288,9 +280,9 @@ export function PreparePage({ templateId }: { templateId: string }) {
   );
 }
 
-/** Puts the text of a file where the person can see and shorten it. The file itself is not kept. */
 type PaperProps = { busy: boolean; onBusy: (busy: boolean) => void; onText: (text: string) => boolean; full: boolean };
 
+/** Puts the text of a file where the person can see and shorten it. The file itself is not kept. */
 function PaperText({ busy, onBusy, onText, full }: PaperProps) {
   const [state, setState] = useState("");
   const read = async (file: File) => {

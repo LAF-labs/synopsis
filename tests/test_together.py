@@ -1,23 +1,11 @@
 """Headings, translation, more papers, folders and questions across records."""
 
 import struct
-import time
 
-from conftest import settle, start, tone, wav
+from conftest import done, start, tone, until, wav
 from synopsis.work import transcript_lines
 from synopsis.writer.notes import Line, split
 from synopsis.writer.passages import find_passages
-
-
-def done(client, rid: str) -> dict:
-    """The record once nothing about it is being written any more."""
-    settle(client, rid)
-    for _ in range(200):
-        record = client.get(f"/api/records/{rid}").json()
-        if not record["pending"]:
-            return record
-        time.sleep(0.05)
-    raise AssertionError(record["pending"])
 
 
 def upload(client, **extra) -> dict:
@@ -90,10 +78,7 @@ def test_headings_go_on_when_the_writer_is_back(boss, svc, record, monkeypatch):
     monkeypatch.setattr(svc.workers, "note", then_away)
     asked = between(svc, monkeypatch, "headings", lambda: svc.workers.add(rid, "note"))
     svc.workers.add(rid, "passages")
-    for _ in range(200):
-        if svc.db.value("SELECT 1 FROM jobs WHERE tries < 0"):
-            break
-        time.sleep(0.02)
+    until(lambda: svc.db.value("SELECT 1 FROM jobs WHERE tries < 0"))
     assert svc.store.passages(rid) and asked.count("headings") == 2
     assert svc.store.pending(rid) == []  # a page that waited for it would keep its user signed in
     svc.writer.down = False

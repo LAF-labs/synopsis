@@ -15,7 +15,7 @@ import { NoteSheet, Papers } from "../record/NoteSheet";
 import { Player } from "../record/Player";
 import { TalkSheet } from "../record/TalkSheet";
 import { MoveDialog } from "../record/Move";
-import { AgainDialog, ContinueDialog, ExportDialog, FolderDialog, PaperDialog, ReplaceDialog, RewriteDialog, ShareDialog } from "../record/dialogs";
+import { AgainDialog, ContinueDialog, ExportDialog, FolderDialog, PaperDialog, People, ReplaceDialog, RewriteDialog } from "../record/dialogs";
 import { Link, MOVED, go } from "../router";
 import type { RecordData, Utterance } from "../types";
 import { useWide } from "../parts/useWide";
@@ -41,24 +41,18 @@ export function RecordPage({ id }: { id: string }) {
 
   if (record && record.access === "own" && ["recording", "paused", "new"].includes(record.status) && record.audio !== "deleted")
     return <RecordingPage record={record} onDone={load} />;
-  return (
-    <>
-      {problem && !record ? (
-        <main className="main">
-          <Bar title="" back="/" />
-          <div className="empty">
-            <p>{problem}</p>
-          </div>
-        </main>
-      ) : !record ? (
-        <Opening />
-      ) : record.status === "ready" || record.utterances.length || record.items.length ? (
-        <Opened record={record} load={load} />
-      ) : (
-        <Working record={record} load={load} />
-      )}
-    </>
-  );
+  if (problem && !record)
+    return (
+      <main className="main">
+        <Bar title="" back="/" />
+        <div className="empty">
+          <p>{problem}</p>
+        </div>
+      </main>
+    );
+  if (!record) return <Opening />;
+  if (record.status === "ready" || record.utterances.length || record.items.length) return <Opened record={record} load={load} />;
+  return <Working record={record} load={load} />;
 }
 
 /** The page in outline while it is fetched, so that nothing jumps when it arrives. */
@@ -553,7 +547,11 @@ function Opened({ record, load }: { record: RecordData; load: () => Promise<void
         />
       )}
       {open === "paper" && <PaperDialog {...{ record, act }} onMade={setSheet} onClose={close} />}
-      {open === "share" && <ShareDialog record={record} onClose={close} />}
+      {open === "share" && (
+        <Dialog title="공유" onClose={close}>
+          <People path={`${base}/shares`} />
+        </Dialog>
+      )}
       {open === "rewrite" && <RewriteDialog {...{ record, act }} onClose={close} />}
       {open === "again" && <AgainDialog {...{ record, act }} onClose={close} />}
       {open === "continue" && <ContinueDialog {...{ record, act }} onClose={close} />}

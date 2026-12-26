@@ -40,7 +40,7 @@ def gather(db: Database, user_id: str, question: str, budget: int, folder: str =
         *like,
         *args,
     )
-    total = counts["total"] if counts else 0
+    total = counts["total"]
     if not total:
         return "", [], {}
     weight = [math.log(1 + total / (1 + (counts[f"n{i}"] or 0))) for i in range(len(wanted))]

@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-# list: plain lines / tasks: who does what by when / timeline: when, then what happened
-SHAPES = ("list", "tasks", "timeline")
+# Shapes. list: plain lines / tasks: who does what by when / timeline: when, then what happened
 
 
 def _s(key: str, title: str, guide: str, shape: str = "list") -> dict[str, str]:

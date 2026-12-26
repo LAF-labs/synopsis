@@ -136,10 +136,6 @@ class Directory:
         return None
 
 
-def make_directory(cfg: Config) -> Directory | None:
-    return Directory(cfg) if cfg.ldap_url else None
-
-
 def _bonsai() -> Any:
     try:
         import bonsai

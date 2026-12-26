@@ -84,9 +84,3 @@ def config() -> Config:
 def local_time(at: float) -> datetime:
     """A moment as the clock on the wall shows it. A server or container often runs on UTC."""
     return datetime.fromtimestamp(at, ZoneInfo(config().timezone))
-
-
-def reset(new: Config | None = None) -> None:
-    """Replace the settings (tests only)."""
-    global _config
-    _config = new

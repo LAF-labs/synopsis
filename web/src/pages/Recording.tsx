@@ -1,9 +1,10 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { clock, speakerColor, speakerName } from "../format";
+import { Composer } from "../parts/Composer";
 import { Dialog } from "../parts/Dialog";
 import { Icon } from "../parts/Icon";
-import { PassageHead, type Reading, ReadingChoice, byPassage } from "../parts/Passage";
+import { PassageHead, type Reading, ReadingChoice, byPassage, inOrder } from "../parts/Passage";
 import { useAlone } from "../parts/Shell";
 import { Wave, type WaveHandle } from "../parts/Wave";
 import { letter } from "../parts/letter";
@@ -241,11 +242,7 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
   const lost = state !== "off" && connection === "lost";
   const status =
     state === "on" ? "녹음 중" : state === "paused" ? "멈춤" : state === "ending" ? "저장 중" : "녹음 멈춤";
-  const rows = [
-    ...passages.map((p) => ({ at: p.start_ms, p })),
-    ...(reading === "all" ? said.map((u) => ({ at: u.start_ms, u })) : []),
-    ...notes.map((n) => ({ at: n.at_ms, n })),
-  ].sort((a, b) => a.at - b.at);
+  const rows = inOrder(passages, reading === "all" ? said : [], notes);
   const ask = async (question: string) => {
     try {
       const a = await api.post<Answer>(`/records/${record.id}/ask`, { question });
@@ -331,14 +328,12 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
           {passages.length > 0 && <ReadingChoice reading={reading} set={setReading} />}
           {byPassage(rows).map((part) => (
             <section key={part[0] && "p" in part[0] ? part[0].p.id : 0}>
-              {part.map((r, i) => {
+              {part.map((r) => {
                 if ("p" in r) return <PassageHead key={`p${r.p.id}`} passage={r.p} onPick={pick} />;
                 if ("n" in r) return <MarginNote key={`n${r.n.id}`} note={r.n} />;
-                const before = part[i - 1];
-                const same = !!before && "u" in before && before.u.speaker === r.u.speaker;
                 return (
-                  <div key={`u${r.u.id}`} id={`u${r.u.id}`} className={["line", same && "same", lit.has(r.u.id) && "lit"].filter(Boolean).join(" ")}>
-                    {!same && (
+                  <div key={`u${r.u.id}`} id={`u${r.u.id}`} className={["line", r.same && "same", lit.has(r.u.id) && "lit"].filter(Boolean).join(" ")}>
+                    {!r.same && (
                       <div className="who">
                         {r.u.speaker !== null && <span style={{ color: speakerColor(r.u.speaker) }}>{speakerName(record.speakers, r.u.speaker)}</span>}
                         <span className="num small dim">{clock(r.u.start_ms)}</span>
@@ -388,22 +383,7 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
                 </p>
               ))}
             <div className="composer">
-              <form onSubmit={addMemo}>
-                <textarea
-                  aria-label="메모"
-                  placeholder="메모"
-                  rows={1}
-                  maxLength={2000}
-                  value={memo}
-                  onChange={(e) => setMemo(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) addMemo(e);
-                  }}
-                />
-                <button className="btn icon" aria-label="메모 넣기" disabled={!memo.trim()}>
-                  <Icon name="send" />
-                </button>
-              </form>
+              <Composer name="메모" action="메모 넣기" value={memo} set={setMemo} onSend={addMemo} least={1} most={2000} />
             </div>
           </div>
           <ol className="sheet points nav" hidden={side !== "points"}>

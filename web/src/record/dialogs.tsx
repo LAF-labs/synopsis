@@ -65,18 +65,10 @@ export function Tick({ on, set, name }: { on: boolean; set: (on: boolean) => voi
   );
 }
 
-export interface Person {
+interface Person {
   id: string;
   name: string;
   login: string;
-}
-
-export function ShareDialog({ record, onClose }: Omit<Props, "act">) {
-  return (
-    <Dialog title="공유" onClose={onClose}>
-      <People path={`/records/${record.id}/shares`} />
-    </Dialog>
-  );
 }
 
 /** Who may see something, and how much of it. */
@@ -292,7 +284,7 @@ export function ContinueDialog({ record, act, onClose }: Props) {
   );
 }
 
-function HowMany({ value, set }: { value: number; set: (n: number) => void }) {
+export function HowMany({ value, set }: { value: number; set: (n: number) => void }) {
   return (
     <label className="field">
       <span>말하는 사람 수</span>

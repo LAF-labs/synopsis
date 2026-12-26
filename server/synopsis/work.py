@@ -239,7 +239,7 @@ class Workers:
             "listen": self.listen,
             "note": self.note,
             "sheet": self.sheet,
-            "translation": self.translation,
+            "translation": self._translate,
             "passages": self.passages,
         }[job["kind"]](record, job)
 
@@ -655,9 +655,6 @@ class Workers:
                     return False
                 begin = end
         return True
-
-    def translation(self, record: dict[str, Any], job: dict[str, Any]) -> bool:
-        return self._translate(record, job)
 
     def _translate(
         self, record: dict[str, Any], job: dict[str, Any], report: Callable[[float], None] = lambda _: None

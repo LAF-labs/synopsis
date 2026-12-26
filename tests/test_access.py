@@ -1,10 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 from conftest import PASSWORD, settle, start, wav
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
+from synopsis.app import create_app
 from synopsis.auth import Brake
 
 
@@ -110,11 +112,22 @@ def test_setup_only_works_once(app, boss):
     assert r.status_code == 409
 
 
-def test_page_files_cannot_escape_their_folder(boss, svc, tmp_path):
-    svc.cfg.key_file.exists()
-    for path in ("/../key", "/%2e%2e/key", "/..%2fkey"):
-        r = boss.get(path)
-        assert svc.cfg.key_file.read_text().strip() not in r.text
+def test_page_files_cannot_escape_their_folder(svc, tmp_path):
+    web = tmp_path / "web"
+    (web / "assets").mkdir(parents=True)
+    (web / "index.html").write_text("the page")
+    (web / "own.txt").write_text("its own")
+    (tmp_path / "key.txt").write_text("secret")
+    svc.cfg = replace(svc.cfg, web_dir=web)
+    with TestClient(create_app(svc)) as client:
+        assert client.get("/own.txt").text == "its own"
+        for path in (
+            "/%2e%2e/key.txt",
+            "/..%2fkey.txt",
+            "/assets/%2e%2e/%2e%2e/key.txt",
+            f"/%2f{str(tmp_path)[1:]}/key.txt",
+        ):
+            assert client.get(path).text == "the page"
 
 
 def test_access_log_notices_changes(boss, svc, record):

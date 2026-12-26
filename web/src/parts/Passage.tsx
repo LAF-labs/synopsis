@@ -1,6 +1,20 @@
 import { clock } from "../format";
-import type { Passage } from "../types";
+import type { Note, Passage, Utterance } from "../types";
 import { Choice } from "./Bar";
+
+/** Everything of a talk by its time. The name stands only where the speaker changes, as in a script. */
+export function inOrder(passages: Passage[], said: Utterance[], notes: Note[]) {
+  return [
+    ...passages.map((p) => ({ at: p.start_ms, p })),
+    ...said.map((u) => ({ at: u.start_ms, u })),
+    ...notes.map((n) => ({ at: n.at_ms, n })),
+  ]
+    .sort((a, b) => a.at - b.at)
+    .map((r, i, all) => {
+      const before = all[i - 1];
+      return "u" in r ? { ...r, same: !!before && "u" in before && before.u.speaker === r.u.speaker } : r;
+    });
+}
 
 /** Cuts a talk where a passage begins, so that each title leaves the top together with its own lines. */
 export function byPassage<Row extends object>(rows: Row[]): Row[][] {

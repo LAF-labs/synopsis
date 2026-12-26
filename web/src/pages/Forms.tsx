@@ -8,7 +8,7 @@ import { useShelf } from "../parts/Shell";
 import { fail, say } from "../parts/toast";
 import type { Form, Section, Shape } from "../types";
 
-type Draft = Pick<Form, "name" | "about" | "shared" | "tone"> & { id?: string; roles: string; sections: (Omit<Section, "key"> & { key: string })[] };
+type Draft = Pick<Form, "name" | "about" | "shared" | "tone"> & { id?: string; roles: string; sections: Section[] };
 
 const SHAPES: Record<Shape, string> = { list: "목록", tasks: "할 일", timeline: "시간순" };
 let made = 0;

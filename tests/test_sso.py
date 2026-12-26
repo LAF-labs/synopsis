@@ -1,6 +1,7 @@
 """Company accounts through a sign-in server that answers from here instead of over TLS."""
 
 import base64
+import hashlib
 import json
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -27,6 +28,7 @@ class FakeServer(Sso):
             "01": {"preferred_username": "kim", "family_name": "김", "given_name": "하나", "name": "하나 김"}
         }
         self.down, self.twist, self.refresh, self.nonce, self.count = False, {}, True, "", 0
+        self.challenge = ""
         self.good = {}
 
     def _ask(self, method, url, **kwargs):
@@ -36,7 +38,8 @@ class FakeServer(Sso):
             return httpx.Response(200, json=self.about())
         form = kwargs["data"]
         who = self.good.pop(form.get("refresh_token"), None) or form.get("code")
-        if who not in self.people:
+        proof = base64.urlsafe_b64encode(hashlib.sha256(form.get("code_verifier", "").encode()).digest()).decode()
+        if who not in self.people or ("code" in form and proof.rstrip("=") != self.challenge):
             return httpx.Response(400, json={"error": "invalid_grant"})
         self.count += 1
         said = {"iss": ISSUER, "aud": "synopsis", "exp": time.time() + 60, "sub": who, "nonce": self.nonce}
@@ -62,7 +65,7 @@ def enter(app, company, who="01", **changed):
     """A browser that signs in over there and comes back."""
     client = TestClient(app, follow_redirects=False)
     asked = parse_qs(urlsplit(client.get("/api/company").headers["location"]).query)
-    company.nonce = asked["nonce"][0]
+    company.nonce, company.challenge = asked["nonce"][0], asked["code_challenge"][0]
     back = client.get("/api/company/back", params={"code": who, "state": asked["state"][0]} | changed)
     return client, back.headers["location"]
 

@@ -151,7 +151,9 @@ def terms(_: Me, svc: Svc) -> list[dict]:
     return svc.store.terms()
 
 
-def _clean(body: Term) -> str:
+def _clean(svc: Svc, body: Term, term_id: int = 0) -> str:
+    if svc.db.value("SELECT 1 FROM terms WHERE word = ? AND id != ?", body.word, term_id):
+        raise HTTPException(409, "이미 있는 낱말입니다.")
     wrong = [w for w in dict.fromkeys(body.misheard) if w != body.word]
     if any(len(w) < 2 for w in wrong):
         raise HTTPException(422, "잘못 들리는 말은 두 글자 이상이어야 합니다. 한 글자는 다른 낱말까지 바꿉니다.")
@@ -160,13 +162,10 @@ def _clean(body: Term) -> str:
 
 @router.post("/terms")
 def add_term(body: Term, user: Me, svc: Svc) -> dict:
-    misheard = _clean(body)
-    if svc.db.value("SELECT 1 FROM terms WHERE word = ?", body.word):
-        raise HTTPException(409, "이미 있는 낱말입니다.")
     row = svc.db.run(
         "INSERT INTO terms (word, misheard, about, created_by, created_at) VALUES (?,?,?,?,?)",
         body.word,
-        misheard,
+        _clean(svc, body),
         body.about,
         user["id"],
         now(),
@@ -176,12 +175,10 @@ def add_term(body: Term, user: Me, svc: Svc) -> dict:
 
 @router.put("/terms/{term_id}")
 def change_term(term_id: int, body: Term, _: Me, svc: Svc) -> dict:
-    if svc.db.value("SELECT 1 FROM terms WHERE word = ? AND id != ?", body.word, term_id):
-        raise HTTPException(409, "이미 있는 낱말입니다.")
     svc.db.run(
         "UPDATE terms SET word = ?, misheard = ?, about = ? WHERE id = ?",
         body.word,
-        _clean(body),
+        _clean(svc, body, term_id),
         body.about,
         term_id,
     )

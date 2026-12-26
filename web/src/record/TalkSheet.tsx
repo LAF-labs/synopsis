@@ -4,7 +4,7 @@ import { clock, josa, speakerColor, speakerName } from "../format";
 import { Dialog } from "../parts/Dialog";
 import { Icon } from "../parts/Icon";
 import { Menu } from "../parts/Menu";
-import { PassageHead, type Reading, ReadingChoice } from "../parts/Passage";
+import { PassageHead, type Reading, ReadingChoice, inOrder } from "../parts/Passage";
 import { MarginNote } from "../pages/Recording";
 import type { RecordData, Speaker, Utterance } from "../types";
 
@@ -26,18 +26,7 @@ export function TalkSheet({ record, locked, lit, playing, reading, onReading, on
   const [naming, setNaming] = useState<number | null>(null);
   const cited = useMemo(() => new Set(record.items.flatMap((i) => i.cites)), [record.items]);
   const rows = useMemo(
-    () =>
-      [
-        ...record.passages.map((p) => ({ at: p.start_ms, p })),
-        ...(reading === "all" ? record.utterances.map((u) => ({ at: u.start_ms, u })) : []),
-        ...record.notes.map((n) => ({ at: n.at_ms, n })),
-      ]
-        .sort((a, b) => a.at - b.at)
-        // The name stands only where the speaker changes, as in a script.
-        .map((r, i, all) => {
-          const before = all[i - 1];
-          return "u" in r ? { ...r, same: !!before && "u" in before && before.u.speaker === r.u.speaker } : r;
-        }),
+    () => inOrder(record.passages, reading === "all" ? record.utterances : [], record.notes),
     [record.passages, record.utterances, record.notes, reading],
   );
   const guessed = locked ? [] : record.speakers.filter((s) => s.guess && !s.name);
@@ -49,7 +38,7 @@ export function TalkSheet({ record, locked, lit, playing, reading, onReading, on
   return (
     <>
       {guessed.length > 0 && (
-        <div className="notice guess" role="status">
+        <div className="notice" role="status">
           <p className="state look">
             {guessed.map((s) => `${speakerName([], s.idx)} ${s.guess}`).join(", ")}
           </p>
@@ -231,7 +220,6 @@ function LineEditor({ text, onSave, onSplit, onCancel }: {
   onSplit: (text: string, at: number) => void;
   onCancel: () => void;
 }) {
-  const box = useRef<HTMLTextAreaElement>(null);
   const [words, setWords] = useState(text);
   const [at, setAt] = useState(0);
   const divides = words.slice(0, at).trim() !== "" && words.slice(at).trim() !== "";
@@ -242,7 +230,6 @@ function LineEditor({ text, onSave, onSplit, onCancel }: {
   return (
     <form className="edit" onSubmit={save}>
       <textarea
-        ref={box}
         className="input"
         aria-label="받아쓴 말"
         autoFocus

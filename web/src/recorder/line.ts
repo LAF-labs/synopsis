@@ -1,6 +1,6 @@
 import type { Passage, Utterance } from "../types";
 
-export interface LineEvents {
+interface LineEvents {
   onState(state: "connecting" | "open" | "lost"): void;
   onSaid(utterance: Utterance): void;
   onVoice(speaking: boolean, waiting: number): void;

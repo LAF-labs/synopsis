@@ -8,9 +8,10 @@ import { Icon } from "../parts/Icon";
 import { Menu } from "../parts/Menu";
 import { useShelf } from "../parts/Shell";
 import { fail, say } from "../parts/toast";
+import { People } from "../record/dialogs";
 import { Link } from "../router";
 import type { Entry } from "../types";
-import { FolderForm, FolderPeople } from "./folders";
+import { FolderForm } from "./folders";
 
 const unchecked = (r: Entry) => r.status === "ready" && r.checked < r.items;
 
@@ -138,13 +139,15 @@ export function HomePage({ trash, folderId }: { trash: boolean; folderId: string
       </div>
       {open === "change" && folder && <FolderForm folder={folder} onDone={reload} onClose={() => setOpen("")} />}
       {open === "people" && folder && (
-        <FolderPeople
-          folder={folder}
+        <Dialog
+          title={`‘${folder.name}’ 함께 쓰기`}
           onClose={() => {
             setOpen("");
             reload();
           }}
-        />
+        >
+          <People path={`/folders/${folder.id}/members`} />
+        </Dialog>
       )}
       {doomed && (
         <Dialog title="완전히 지울까요?" danger submit="완전히 지우기" onSubmit={destroy} onClose={() => setDoomed(null)}>
