@@ -2,6 +2,7 @@
 
 import hashlib
 import struct
+import threading
 
 import numpy as np
 import pytest
@@ -183,6 +184,26 @@ def test_trouble_costs_only_time(boss, svc, asked, monkeypatch):
     send(boss, svc, rid, data)
     svc.workers._prepared[rid]._hash.update(b"other")  # another sound than the one that is stored
     assert finished(boss, rid) == before
+
+
+def test_nothing_of_it_stays_behind(boss, svc, asked):
+    at_work = lambda: [t for t in threading.enumerate() if t.name == "ahead"]  # noqa: E731
+    until(lambda: not at_work())
+    left = start(boss)  # nobody ends it, and the time that recordings are kept runs out
+    send(boss, svc, left, talk(30, 6))
+    assert at_work()
+    svc.workers._clean(left, "record_delete", "")
+    until(lambda: not at_work())
+
+    rid = start(boss)
+    send(boss, svc, rid, talk(30, 7))
+    finished(boss, rid)
+    assert boss.post(f"/api/records/{rid}/continue", json={"consent": {"told": True}}).status_code == 200
+    with boss.websocket_connect(f"/api/records/{rid}/live") as ws:
+        ws.receive_json()
+    svc.workers.add(rid, "speech")  # as at the end of the day, with nothing new in it
+    settle(boss, rid)
+    until(lambda: not at_work() and not svc.workers._prepared)
 
 
 def test_it_waits_while_a_model_writes(boss, svc, asked):

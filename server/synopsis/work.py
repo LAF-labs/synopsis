@@ -329,6 +329,8 @@ class Workers:
     def speech(self, record: dict[str, Any], job: dict[str, Any]) -> None:
         store, rid, cfg = self.store, record["id"], self.store.cfg
         ahead = self._prepared.pop(rid, None)
+        if ahead:
+            ahead.stop()
         self._progress(rid, "decode")
         samples = self._samples(record)
         length_ms = len(samples) * 1000 // RATE
@@ -831,6 +833,7 @@ class Workers:
             log.error("Could not ask who has left the company: %s", e)
 
     def _clean(self, record_id: str, action: str, why: str) -> None:
+        self.recorded(record_id, False)
         try:
             (self.store.destroy if action == "record_delete" else self.drop_audio)(record_id)
             audit.log(self.store.db, None, action, record_id, why)

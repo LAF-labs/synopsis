@@ -27,6 +27,7 @@ from .vad import FINAL_SECONDS, FINAL_SILENCE, Ear, spans
 log = logging.getLogger("synopsis")
 PAD_MS = 120  # the ends of words are easily cut off
 STEP = CHUNK * 10  # bytes that are looked at in one go, about ten seconds. Whole slots of the file never change
+BEHIND = STEP * 18  # after a restart hours of sound may be waiting: captions need the cores too
 SETTLED_MS = 1500  # nothing changes any more that ends this long before what was looked at
 
 
@@ -44,7 +45,7 @@ class Ahead:
         self._busy = busy if store.cfg.asr != "openai" else lambda: False
         self._texts: dict[bytes, Future[str]] = {}
         self._news = threading.Event()
-        self._stopped = False
+        self._over = threading.Event()
         self._idle = False  # all that is stored was looked at
         self._follower: Follower | None = None
         self._ear: Ear | None = None
@@ -64,7 +65,7 @@ class Ahead:
 
     def stop(self) -> None:
         """The recording is over. Does not wait: the piece in hand may still be of use."""
-        self._stopped = True
+        self._over.set()
         self._news.set()
 
     def _run(self) -> None:
@@ -74,9 +75,9 @@ class Ahead:
                 return  # the other one has to hear the whole talk first
             self._follower = diarizer.final()
             self._ear = Ear(self._store.cfg, FINAL_SECONDS, FINAL_SILENCE)
-            while not self._stopped:
+            while not self._over.is_set():
                 self._news.clear()
-                if not self._look():
+                if not self._look() and not self._over.is_set():  # looked at after `clear`, which may have wiped it out
                     self._idle = True
                     self._news.wait()
                     self._idle = False
@@ -90,17 +91,21 @@ class Ahead:
         with self._store.sealed(self._record, "live") as f:
             if f.size < self._read + STEP:
                 return False
+            behind = f.size - self._read
             data = b"".join(f.read(self._read, self._read + STEP))
+        began = time.monotonic()
         self._take(data)
+        if behind > BEHIND:
+            self._over.wait(2 * (time.monotonic() - began))
         self._sound = np.concatenate([self._sound, to_float(np.frombuffer(data, np.int16))])
         length_ms = self._read // 2 * 1000 // RATE
         settled, keep = self._settled(length_ms)
         for start, end, _ in settled:
             if start < self._done:
                 continue
-            while self._busy() and not self._stopped:
-                time.sleep(0.5)
-            if self._stopped:
+            while self._busy() and not self._over.wait(0.5):
+                pass
+            if self._over.is_set():
                 return False
             piece = piece_of(self._sound, start - self._from, end - self._from, length_ms - self._from)
             terms = [t["word"] for t in self._store.terms()]
@@ -112,7 +117,7 @@ class Ahead:
                 self._news.clear()
                 if future.done():
                     break
-                if self._stopped:
+                if self._over.is_set():
                     future.cancel()
                     return False
                 self._news.wait()

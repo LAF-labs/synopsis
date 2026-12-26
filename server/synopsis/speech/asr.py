@@ -22,6 +22,8 @@ from ..netguard import require_private
 from .models import model_path
 
 LIVE, BATCH, AHEAD, SECOND = range(4)  # a conversation going on right now is always served first
+LULL = 8  # seconds: the next piece of live speech is likely to come within them
+SOON = 3  # seconds: captions that take longer leave no room for anything else
 QUIET = 30  # seconds without sound from a microphone after which recordings may take the whole machine
 
 # Whisper makes these up when it is given near silence.
@@ -163,6 +165,8 @@ class Desk:
         self._threads = 0
         self._hand = dict.fromkeys((LIVE, BATCH, AHEAD, SECOND), 0)  # pieces in hand
         self._sound_at = -float(QUIET)
+        self._live_at = -float(LULL)  # when a piece of live speech was last done
+        self._live_took = 0.0  # and how long it had taken
         self._elsewhere = cfg.asr == "openai"  # the first model runs on another machine
         # Loading takes a while, and a live recording must not wait for it or for the other model
         self._load, self._load_second = threading.Lock(), threading.Lock()
@@ -193,7 +197,10 @@ class Desk:
         """Priority SECOND asks the second model."""
         future: Future[str] = Future()
         with self._news:
-            heapq.heappush(self._waiting, (priority, next(self._order), future, samples, tuple(terms), other_language))
+            heapq.heappush(
+                self._waiting,
+                (priority, next(self._order), future, samples, tuple(terms), other_language, time.monotonic()),
+            )
             if self._threads <= self._cfg.asr_at_once:  # one more than recordings may take: it is left for live speech
                 self._threads += 1
                 threading.Thread(target=self._work, name=f"speech-{self._threads}", daemon=True).start()
@@ -210,6 +217,11 @@ class Desk:
         others = self._hand[BATCH] + self._hand[AHEAD] + self._hand[SECOND]
         if time.monotonic() - self._sound_at > QUIET or (self._elsewhere and priority != SECOND):
             return others < self._cfg.asr_at_once
+        if priority == AHEAD and not self._elsewhere:
+            # It fits in right after a caption, if that one came in time, or while nobody speaks
+            ago = time.monotonic() - self._live_at
+            if ago < LULL and (ago > 1 or self._live_took > SOON):
+                return False
         return not others and (self._elsewhere or not self._hand[LIVE])
 
     def _next(self) -> tuple:
@@ -231,6 +243,7 @@ class Desk:
         samples: np.ndarray,
         terms: Sequence[str],
         other_language: str,
+        asked: float,
     ) -> None:
         try:
             if not future.set_running_or_notify_cancel():
@@ -243,4 +256,7 @@ class Desk:
         finally:
             with self._news:
                 self._hand[priority] -= 1
+                if priority == LIVE:
+                    self._live_at = time.monotonic()
+                    self._live_took = self._live_at - asked
                 self._news.notify_all()
