@@ -222,6 +222,7 @@ test("two windows on one recording lose nothing of either", async ({ page, conte
   await page.getByRole("button", { name: "이어서 녹음" }).click();
   await expect(other.getByText("다른 창에서 이 녹음을 이어받았습니다.")).toBeVisible();
   await expect(page.getByText(/아직 저장하지 못한 소리가/)).toBeHidden();
+  await expect.poll(() => net.told.at(-1)).toContain("carried");
   const [from, to] = JSON.parse(net.told.at(-1)!).carried; // what may have been heard by both, for the server to compare
   expect((to - from) / 32000).toBeGreaterThan(2);
   expect(from / 32000).toBeGreaterThan(theirs - 2);
