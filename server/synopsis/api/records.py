@@ -308,7 +308,7 @@ def finish(record_id: str, body: Finish, request: Request, user: Me, svc: Svc) -
             have = f.size
     if body.bytes is not None and have < body.bytes:
         raise HTTPException(409, "아직 서버로 옮기는 중입니다.")
-    request.app.state.live.close(record_id)
+    request.app.state.live.close(record_id, done=True)
     svc.workers.add(record_id, "speech")
     request.app.state.live.over(record_id)
     return {"ok": True}

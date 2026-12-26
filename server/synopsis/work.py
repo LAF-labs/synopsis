@@ -22,8 +22,9 @@ from .db import Database, dumps, now
 from .directory import Directory, sign_out_gone
 from .records import FAILED, NEW, PAUSED, READY, SILENCE, WORKING, Store, correct, untitled
 from .speech.again import Echo, distances, heard_before, mark, missed, silence, whole
-from .speech.asr import SECOND, Desk
-from .speech.diarize import FRAME_MS, Turn, frame_energy, go_on_from, make_diarizer, segments, speech_map
+from .speech.ahead import PAD_MS, Ahead, piece_of
+from .speech.asr import BATCH, SECOND, Desk
+from .speech.diarize import FRAME_MS, Nemotron, Turn, frame_energy, go_on_from, make_diarizer, segments, speech_map
 from .speech.vad import voiced
 from .sso import KIND, Sso, sign_out_refused
 from .writer.llm import Writer, WriterError
@@ -36,7 +37,6 @@ log = logging.getLogger("synopsis")
 UNCHECKED = "정리에서 확인한 줄이 없습니다. 상대에게 줄 문서는 사람이 확인한 줄로만 만듭니다."
 REST = 10  # seconds before a queue goes on after trouble
 PATIENCE = 1800  # seconds that the second listening lets papers go first
-PAD_MS = 120  # the ends of words are easily cut off
 MARK_MS = 6000  # a mark is pressed a moment after the words that prompted it
 
 
@@ -131,6 +131,7 @@ class Workers:
         self._stop = threading.Event()
         self._turns: dict[str, dict[str, int]] = {name: {} for name in self.KINDS}  # who had a turn, and when
         self._now: dict[str, int] = {}  # the job in hand
+        self._prepared: dict[str, Ahead] = {}  # what is written down of a recording before it is over
 
     def start(self) -> None:
         for name in self.KINDS:
@@ -141,6 +142,22 @@ class Workers:
         self._stop.set()
         for event in self._wake.values():
             event.set()
+
+    def prepare(self, record: dict[str, Any]) -> None:
+        """Begin with the final pass of a recording that is going on."""
+        self.recorded(record["id"], False)
+        self._prepared[record["id"]] = Ahead(self.store, self.desk, record, lambda: self.writer.busy)
+
+    def stored(self, record_id: str) -> None:
+        """There is more of that recording."""
+        if ahead := self._prepared.get(record_id):
+            ahead.wake()
+
+    def recorded(self, record_id: str, done: bool) -> None:
+        """Nothing more is stored. `done`: `speech` comes next."""
+        ahead = self._prepared.get(record_id) if done else self._prepared.pop(record_id, None)
+        if ahead:
+            ahead.stop()
 
     def add(self, record_id: str, kind: str, sheet: int = 0) -> None:
         with self.store.db.write() as con:
@@ -311,6 +328,7 @@ class Workers:
 
     def speech(self, record: dict[str, Any], job: dict[str, Any]) -> None:
         store, rid, cfg = self.store, record["id"], self.store.cfg
+        ahead = self._prepared.pop(rid, None)
         self._progress(rid, "decode")
         samples = self._samples(record)
         length_ms = len(samples) * 1000 // RATE
@@ -323,12 +341,18 @@ class Workers:
         sound = to_float(samples)
 
         report = self._progress(rid, "speakers")
-        heard = voiced(cfg, sound)
+        ready = ahead.rest(samples) if ahead else None
+        heard = ready[0] if ready else voiced(cfg, sound)
         if not any(end > joined for _, end in heard):
             if joined:
                 return self._nothing_new(record, job, samples)
             raise AudioError("말소리를 찾지 못했습니다. 마이크가 꺼져 있지 않았는지 확인해 주세요.")
-        turns: list[Turn] = make_diarizer(cfg).turns(sound, record["speakers_hint"], report)
+        diarizer, people = make_diarizer(cfg), record["speakers_hint"]
+        turns: list[Turn]
+        if ready and isinstance(diarizer, Nemotron):
+            turns = diarizer.as_many(sound, ready[1], people, report)
+        else:
+            turns = diarizer.turns(sound, people, report)
         floor = speech_map(turns, heard, length_ms)
         known: dict[int, int] = {}  # voices of the new part that were there before
         told: list[dict[str, Any]] = []
@@ -352,16 +376,14 @@ class Workers:
 
         report = self._progress(rid, "words")
         words = [t["word"] for t in store.terms()]
-        fixes = store.corrections()
+        fixes, language = store.corrections(), record["other_language"]
 
         def write_down(floor: np.ndarray, report: Callable[[float], None]) -> list[tuple[int, int, int, str]]:
             waiting = []
             for start, end, speaker in segments(floor, energy):
-                a, b = max(0, start - PAD_MS), min(length_ms, end + PAD_MS)
-                piece = sound[a * RATE // 1000 : b * RATE // 1000]
-                waiting.append(
-                    (start, end, speaker, self.desk.submit(piece, words, other_language=record["other_language"]))
-                )
+                piece = piece_of(sound, start, end, length_ms)
+                text = ahead.text(piece, words, language) if ahead else self.desk.submit(piece, words, BATCH, language)
+                waiting.append((start, end, speaker, text))
             out = []
             for n, (start, end, speaker, future) in enumerate(waiting, 1):
                 if text := correct(future.result(), fixes):

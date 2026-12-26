@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
@@ -29,6 +30,7 @@ class Writer:
         headers = {"Authorization": f"Bearer {cfg.llm_key}"} if cfg.llm_key else {}
         self._http = httpx.Client(timeout=httpx.Timeout(self._patience, connect=5), headers=headers, trust_env=False)
         self._llama: bool | None = None  # whether the server is llama.cpp, once it has said so
+        self._requests, self._count = 0, threading.Lock()
 
     @property
     def budget(self) -> int:
@@ -120,10 +122,25 @@ class Writer:
         while running:
             yield running.popleft().result()
 
+    @property
+    def busy(self) -> bool:
+        """A model on the same machine takes the cores while it writes."""
+        return self._requests > 0
+
+    @contextlib.contextmanager
+    def _at_work(self) -> Iterator[None]:
+        with self._count:
+            self._requests += 1
+        try:
+            yield
+        finally:
+            with self._count:
+                self._requests -= 1
+
     def _said(self, body: dict[str, Any]) -> str:
         """Takes the answer word by word, so that the time limit is for silence and not for a long answer."""
         url = f"{require_private(self._cfg.llm_url)}/chat/completions"
-        with self._http.stream("POST", url, json=body | {"stream": True}) as reply:
+        with self._at_work(), self._http.stream("POST", url, json=body | {"stream": True}) as reply:
             reply.raise_for_status()
             if "event-stream" not in reply.headers.get("content-type", ""):  # a server that answers all at once
                 return json.loads(reply.read())["choices"][0]["message"]["content"] or ""

@@ -26,10 +26,17 @@ class LiveSession:
     """One record being recorded. Sound is safe on disk before anything else happens to it."""
 
     def __init__(
-        self, store: Store, desk: Desk, writer: Writer, record: dict[str, Any], publish: Callable[[dict], None]
+        self,
+        store: Store,
+        desk: Desk,
+        writer: Writer,
+        record: dict[str, Any],
+        publish: Callable[[dict], None],
+        stored: Callable[[], None] = lambda: None,
     ):
+        """`stored`: told whenever more sound is safe."""
         self._store, self._desk, self._record_id = store, desk, record["id"]
-        self._publish = publish
+        self._publish, self._stored = publish, stored
         self._file: SealedFile = store.sealed(record, "live", create=True)
         self._lock = threading.Lock()
         self._base_ms = self._file.size // BYTES_PER_MS  # where this sitting starts in the whole recording
@@ -82,6 +89,7 @@ class LiveSession:
             data = data[skip:]
             self._file.append(data)
             self._file.sync()  # the page throws away what it is told is saved
+            self._stored()
             if self._ear and self.captions:
                 self._desk.recording()
                 try:

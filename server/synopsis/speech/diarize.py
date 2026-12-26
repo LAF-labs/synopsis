@@ -105,13 +105,22 @@ class Nemotron:
     def follow(self, chunk_ms: int = 720) -> Follower:
         return Follower(self._model, self._threads, chunk_ms)
 
+    def final(self) -> Follower:
+        """Slower to answer, and better."""
+        return self.follow(27_200)
+
     def turns(self, samples: np.ndarray, speakers: int, progress: Callable[[float], None]) -> list[Turn]:
-        follower = self.follow(27_200)
+        follower = self.final()
         for start in range(0, len(samples), RATE * 10):
             follower.feed(samples[start : start + RATE * 10])
             progress(start / len(samples))
         follower.finish()
-        turns = follower.turns()
+        return self.as_many(samples, follower.turns(), speakers, progress)
+
+    def as_many(
+        self, samples: np.ndarray, turns: list[Turn], speakers: int, progress: Callable[[float], None]
+    ) -> list[Turn]:
+        """Made to fit the number of people, if that is known."""
         found = len({t[2] for t in turns})
         try:
             if speakers and found > speakers:
@@ -204,6 +213,11 @@ class Follower:
             result = self._diarizer.get_result(self._stream)
             self._shift_ms = result.frame_shift * 1000
             self._masks.append(np.asarray(list(result.speaker_activity), np.uint8))
+
+    @property
+    def reached_ms(self) -> int:
+        """How far it is known who speaks."""
+        return int(len(self._activity()) * self._shift_ms)
 
     def _activity(self) -> np.ndarray:
         if len(self._masks) > 1:
@@ -318,9 +332,16 @@ def segments(floor: np.ndarray, energy: np.ndarray, max_ms: int = 28_000, join_m
 
 def frame_energy(samples: np.ndarray) -> np.ndarray:
     """Loudness per frame, smoothed over 100 ms."""
+    return smooth(loudness(samples))
+
+
+def loudness(samples: np.ndarray) -> np.ndarray:
     step = RATE * FRAME_MS // 1000
     whole = samples[: len(samples) // step * step].reshape(-1, step)
-    power = np.sqrt((whole**2).mean(axis=1) + 1e-12)
+    return np.sqrt((whole**2).mean(axis=1) + 1e-12)
+
+
+def smooth(power: np.ndarray) -> np.ndarray:
     return np.convolve(power, np.ones(5) / 5, mode="same")
 
 

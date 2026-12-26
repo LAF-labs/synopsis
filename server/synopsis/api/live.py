@@ -44,9 +44,16 @@ class Hub:
         with self._lock:
             session = self._sessions.get(rid)
             if session is None:
+                svc = self._svc
                 session = LiveSession(
-                    self._svc.store, self._svc.desk, self._svc.writer, record, lambda m: self._publish(rid, m)
+                    svc.store,
+                    svc.desk,
+                    svc.writer,
+                    record,
+                    lambda m: self._publish(rid, m),
+                    lambda: svc.workers.stored(rid),
                 )
+                svc.workers.prepare(record)  # reads the file that the session has made
                 self._sessions[rid] = session
             end = session.take(page, outbox)
             if end is not None:
@@ -82,11 +89,13 @@ class Hub:
         session = self._sessions.get(record_id)
         return session.offset if session else None
 
-    def close(self, record_id: str) -> None:
+    def close(self, record_id: str, done: bool = False) -> None:
+        """`done`: the final pass comes next, and needs what was prepared for it."""
         with self._lock:
             session = self._sessions.pop(record_id, None)
         if session:
             session.close()
+        self._svc.workers.recorded(record_id, done)
 
     def close_all(self) -> None:
         for record_id in list(self._sessions):

@@ -62,6 +62,8 @@ class FakeDiarizer:
 
 
 class OneByOne:
+    busy = False
+
     def side_by_side(self, tasks, go_on=lambda: True):
         for n, task in enumerate(tasks):
             if n and not go_on():

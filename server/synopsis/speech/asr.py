@@ -21,7 +21,7 @@ from ..config import Config
 from ..netguard import require_private
 from .models import model_path
 
-LIVE, BATCH, SECOND = 0, 1, 2  # a conversation going on right now is always served first
+LIVE, BATCH, AHEAD, SECOND = range(4)  # a conversation going on right now is always served first
 QUIET = 30  # seconds without sound from a microphone after which recordings may take the whole machine
 
 # Whisper makes these up when it is given near silence.
@@ -161,7 +161,7 @@ class Desk:
         self._order = itertools.count()
         self._news = threading.Condition()  # guards the heap and the counts below
         self._threads = 0
-        self._hand = {LIVE: 0, BATCH: 0, SECOND: 0}  # pieces in hand
+        self._hand = dict.fromkeys((LIVE, BATCH, AHEAD, SECOND), 0)  # pieces in hand
         self._sound_at = -float(QUIET)
         self._elsewhere = cfg.asr == "openai"  # the first model runs on another machine
         # Loading takes a while, and a live recording must not wait for it or for the other model
@@ -207,8 +207,8 @@ class Desk:
     def _may_begin(self, priority: int) -> bool:
         if priority == LIVE:
             return True
-        others = self._hand[BATCH] + self._hand[SECOND]
-        if time.monotonic() - self._sound_at > QUIET or (self._elsewhere and priority == BATCH):
+        others = self._hand[BATCH] + self._hand[AHEAD] + self._hand[SECOND]
+        if time.monotonic() - self._sound_at > QUIET or (self._elsewhere and priority != SECOND):
             return others < self._cfg.asr_at_once
         return not others and (self._elsewhere or not self._hand[LIVE])
 
