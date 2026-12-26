@@ -11,12 +11,13 @@ import numpy as np
 import pytest
 from conftest import settle, start, tone, wav
 from docx import Document
+from starlette.websockets import WebSocketDisconnect
 from synopsis.cli import backup
 from synopsis.companion import Companion
 from synopsis.records import _settled, _split_other, correct
 from synopsis.speech.asr import Desk, clean
 from synopsis.speech.diarize import go_on_from
-from synopsis.work import transcript_lines
+from synopsis.work import checked_lines, transcript_lines
 from synopsis.writer.llm import WriterError
 from synopsis.writer.notes import Line, guess_roles
 
@@ -189,6 +190,65 @@ def test_live_recording_resumes_without_gaps_or_repeats(boss, svc):
     assert record["title"] == "진료"
     assert any("가격이 중요함" in p for p in svc.writer.prompts)
     assert not (svc.cfg.data_dir / "audio" / rid / "live").exists()
+
+
+def test_a_page_that_was_taken_over_from_cannot_write_and_learns_where_its_sound_ends(boss, svc):
+    rid = start(boss)
+    url = f"/api/records/{rid}/live?page="
+
+    def packet(offset: int, data: bytes) -> bytes:
+        return struct.pack("<Q", offset) + data
+
+    def saved(ws) -> int:
+        while (m := ws.receive_json())["type"] != "saved":
+            pass
+        return m["bytes"]
+
+    def end(ws) -> tuple[int, str]:
+        with pytest.raises(WebSocketDisconnect) as over:
+            while True:
+                ws.receive_json()
+        return over.value.code, over.value.reason
+
+    with boss.websocket_connect(url + "one") as one:
+        one.receive_json()
+        one.send_bytes(packet(0, b"\1\0" * 500))
+        assert saved(one) == 1000
+        with boss.websocket_connect(url + "two") as two:
+            assert two.receive_json()["bytes"] == 1000
+            one.send_bytes(packet(1000, b"\1\0" * 500))  # was on its way
+            two.send_bytes(packet(1000, b"\2\0" * 1000))
+            assert saved(two) == 3000
+            assert end(one) == (4000, "1000")
+            with boss.websocket_connect(url + "one") as again:  # its line was only lost, and it did not hear of it
+                assert end(again) == (4000, "1000")
+            two.send_bytes(packet(3000, b"\2\0" * 500))
+            assert saved(two) == 4000
+    with svc.store.sealed(svc.db.one("SELECT * FROM records WHERE id = ?", rid), "live") as f:
+        assert b"".join(f.read()) == b"\1\0" * 500 + b"\2\0" * 1500
+
+
+@pytest.mark.parametrize("how", ["finish", "trash"])
+def test_a_page_that_records_hears_that_it_was_ended_elsewhere(boss, how):
+    rid = start(boss)
+    with boss.websocket_connect(f"/api/records/{rid}/live") as ws:
+        ws.receive_json()
+        ws.send_bytes(struct.pack("<Q", 0) + tone(3).tobytes())
+        while ws.receive_json()["type"] != "saved":
+            pass
+        done = (
+            boss.post(f"/api/records/{rid}/finish", json={}) if how == "finish" else boss.delete(f"/api/records/{rid}")
+        )
+        assert done.status_code == 200
+        with pytest.raises(WebSocketDisconnect) as over:
+            while True:
+                ws.receive_json()
+        assert over.value.code == 4409
+    if how == "finish":
+        assert settle(boss, rid)["status"] == "ready"  # and leaving does not make it a recording again
+    else:
+        boss.post(f"/api/records/{rid}/restore")
+        assert boss.get(f"/api/records/{rid}/status").json()["status"] == "paused"  # nobody records it any more
 
 
 def go_on(client, rid: str, sound: bytes) -> dict:
@@ -610,6 +670,102 @@ def test_naming_a_speaker_changes_the_note_too(boss, record):
     after = boss.get(f"/api/records/{rid}").json()
     assert next(i for i in after["items"] if i["section"] == "tasks")["extra"]["who"] == '이"과장'
     assert not after["stale"]
+
+
+def test_words_left_out_are_not_in_what_goes_out(boss, svc, record):
+    rid = record["id"]
+    sheet = boss.post(f"/api/records/{rid}/sheets", json={"template_id": "clinic"}).json()["id"]
+    wait_for_papers(boss, rid)
+
+    def outside() -> str:
+        """Files, other programs, and what the model reads to answer across records."""
+        files = [
+            boss.get(f"/api/records/{rid}/export", params={"format": f, "transcript": False, "sheet": s}).text
+            for f in ("txt", "json")
+            for s in (0, sheet)
+        ]
+        paste = boss.get(f"/api/records/{rid}/paste", params={"layout": "full", "checked": False}).json()["text"]
+        boss.post("/api/records/ask", json={"question": "안녕하세요 오늘 결제 기능은?"})
+        brief = boss.get("/api/records").json()[0]["brief"]  # goes into the next record
+        return "\n".join([*files, paste, brief, re.sub(r"^\[.*", "", svc.writer.prompts[-1], flags=re.M)])
+
+    assert record["title"] in outside() and record["gist"] in outside()
+    boss.patch(f"/api/records/{rid}/utterances/{record['utterances'][2]['id']}", json={"hidden": True})
+    assert record["title"] not in outside() and record["gist"] not in outside()
+    assert boss.get(f"/api/records/{rid}").json()["title"] == record["title"]  # its owner sees what there is
+    boss.post(f"/api/records/{rid}/write", json={})
+    after = settle(boss, rid)
+    assert not after["stale"] and after["gist"] in outside()  # written again without those words
+    boss.patch(f"/api/records/{rid}", json={"title": "내가 붙인 제목"})
+    boss.patch(f"/api/records/{rid}/utterances/{record['utterances'][1]['id']}", json={"hidden": True})
+    assert "내가 붙인 제목" in outside() and after["gist"] not in outside()
+
+
+def test_a_checked_line_whose_words_were_left_out_is_not_in_a_letter(boss, svc, record):
+    rid, line = record["id"], next(i for i in record["items"] if i["cites"])
+    boss.patch(f"/api/records/{rid}/items/{line['id']}", json={"checked": True})
+    assert checked_lines(svc.store, rid)[0]
+    for u in line["cites"]:
+        boss.patch(f"/api/records/{rid}/utterances/{u}", json={"hidden": True})
+    assert not checked_lines(svc.store, rid)[0]
+
+
+def wait_for_papers(client, rid: str) -> dict:
+    for _ in range(200):
+        record = client.get(f"/api/records/{rid}").json()
+        if not record["pending"]:
+            return record
+        time.sleep(0.05)
+    raise AssertionError(record["pending"])
+
+
+@pytest.mark.parametrize("change", ["words", "hidden", "name", "check", "nothing"])
+def test_a_paper_written_from_older_words_says_so(boss, svc, record, change):
+    rid, line = record["id"], f"/api/records/{record['id']}/utterances/{record['utterances'][2]['id']}"
+    wait_for_papers(boss, rid)
+    svc.writer.hold.clear()
+    boss.post(f"/api/records/{rid}/sheets", json={"template_id": "clinic"})
+    asked = len(svc.writer.systems)
+    while not svc.db.value("SELECT tries FROM jobs WHERE kind = 'sheet'"):
+        time.sleep(0.01)
+    time.sleep(0.1)  # it has read the words and waits for the model
+    if change == "words":
+        boss.patch(line, json={"text": "출시는 미루기로 하죠"})
+    elif change == "hidden":
+        boss.patch(line, json={"hidden": True})
+    elif change == "name":
+        boss.patch(f"/api/records/{rid}/speakers/0", json={"name": "박대리"})
+    elif change == "check":  # only letters are written from checked lines
+        boss.patch(f"/api/records/{rid}/items/{record['items'][0]['id']}", json={"checked": True})
+    svc.writer.hold.set()
+    paper = wait_for_papers(boss, rid)["sheets"][0]
+    assert len(svc.writer.systems) > asked and paper["gist"]
+    assert (paper["stale"], paper["unsaid"]) == (int(change in ("words", "hidden", "name")), int(change == "hidden"))
+
+
+def test_a_name_changed_again_asks_for_a_new_note(boss, svc, record):
+    rid = record["id"]
+
+    def name(text: str) -> int:
+        svc.db.run("UPDATE records SET stale = 0 WHERE id = ?", rid)
+        assert boss.patch(f"/api/records/{rid}/speakers/1", json={"name": text}).status_code == 200
+        return boss.get(f"/api/records/{rid}").json()["stale"]
+
+    assert name("박대리") == 0  # the number became the name everywhere
+    assert name("박대리") == 0
+    assert name("박과장") == 1
+    assert name("") == 1
+    svc.db.run("UPDATE speakers SET guess = '팀장' WHERE record_id = ? AND idx = 1", rid)
+    assert name("팀장") == 0  # the note calls them that already
+    svc.db.run("UPDATE speakers SET name = '' WHERE record_id = ? AND idx = 1", rid)
+    assert name("박대리") == 1
+
+
+def test_voices_are_only_merged_into_somebody(boss, record):
+    rid = record["id"]
+    assert boss.patch(f"/api/records/{rid}/speakers/1", json={"merge_into": 7}).status_code == 409
+    after = boss.get(f"/api/records/{rid}").json()
+    assert [u["speaker"] for u in after["utterances"]] == [u["speaker"] for u in record["utterances"]]
 
 
 def test_words_left_out_do_not_reach_the_model(boss, svc, record):

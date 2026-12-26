@@ -279,7 +279,9 @@ function NameDialog({ record, index, act, onClose }: { record: RecordData; index
   const save = async () => {
     const work = async () => {
       for (const s of record.speakers) {
-        const into = merge[s.idx];
+        let into = merge[s.idx];
+        // Three into two and two into one: all of them are one, and two is gone by the time three is moved
+        while (into !== undefined && merge[into] !== undefined) into = merge[into];
         const name = (names[s.idx] ?? "").trim();
         if (into !== undefined) await api.patch(`/records/${record.id}/speakers/${s.idx}`, { merge_into: into });
         else if (name !== s.name) await api.patch(`/records/${record.id}/speakers/${s.idx}`, { name });
@@ -292,7 +294,7 @@ function NameDialog({ record, index, act, onClose }: { record: RecordData; index
     <Dialog title="화자 이름" submit="저장" onSubmit={save} onClose={onClose}>
       {record.speakers.map((s) => {
         const first = record.utterances.find((u) => u.speaker === s.idx);
-        const targets = record.speakers.filter((o) => o.idx !== s.idx && merge[o.idx] === undefined);
+        const targets = record.speakers.filter((o) => o.idx !== s.idx && (merge[o.idx] === undefined || merge[s.idx] === o.idx));
         return (
           <div key={s.idx} className="field">
             <label htmlFor={`name${s.idx}`} style={{ color: speakerColor(s.idx) }}>

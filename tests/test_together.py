@@ -203,6 +203,29 @@ def test_a_paper_that_cannot_be_written_says_so(boss, record, svc):
     assert after["status"] == "ready" and "연결할 수 없습니다" in after["sheets"][0]["error"]
 
 
+def test_what_was_left_out_is_known_even_after_the_version_before(boss, svc, record):
+    """A place can go back a version without its database. That version writes only what it knows, as here."""
+    rid, (one, two) = record["id"], [u["id"] for u in record["utterances"][:2]]
+    svc.db.run("INSERT INTO sheets (record_id, template, created_at) VALUES (?, '{}', 0)", rid)
+    unsaid = lambda: [svc.db.value(f"SELECT unsaid FROM {t}") for t in ("records", "sheets")]  # noqa: E731
+    hide = lambda u, out: svc.db.run("UPDATE utterances SET hidden = ? WHERE id = ?", out, u)  # noqa: E731
+    hide(one, 1)
+    hide(two, 1)
+    hide(one, 0)
+    assert unsaid() == [1, 1]
+    hide(two, 0)
+    assert unsaid() == [0, 0]
+    hide(one, 1)
+    svc.db.run("UPDATE records SET stale = 0, status = 'working' WHERE id = ?", rid)  # its note is still to come
+    svc.db.run("UPDATE sheets SET stale = 1")
+    assert unsaid() == [1, 1]
+    svc.db.run("UPDATE records SET stale = 0, status = 'ready' WHERE id = ?", rid)
+    svc.db.run("UPDATE sheets SET stale = 0")
+    assert unsaid() == [1, 0]  # that version keeps the title when the model gives none
+    svc.db.run("UPDATE records SET stale = 0, title = '다른 제목' WHERE id = ?", rid)
+    assert unsaid() == [0, 0]
+
+
 def test_sharing_only_the_note(boss, join, record):
     lee = join("lee", "이간호")
     rid = record["id"]
@@ -224,6 +247,14 @@ def test_sharing_only_the_note(boss, join, record):
     boss.patch(f"/api/records/{rid}/items/{line['id']}", json={"text": "우울증 약 복용 중"})
     assert lee.get("/api/records", params={"q": "우울증"}).json() == []
     assert len(boss.get("/api/records", params={"q": "우울증"}).json()) == 1
+    # Neither do the summary and the title that were written from those words, wherever they show
+    seen = lee.get(f"/api/records/{rid}").json()
+    assert (seen["title"], seen["gist"]) == ("회의 기록", "")
+    assert [(r["title"], r["gist"]) for r in lee.get("/api/records").json()] == [("회의 기록", "")]
+    assert lee.get("/api/records", params={"q": "출시"}).json() == []
+    for u in line["cites"]:
+        boss.patch(f"/api/records/{rid}/utterances/{u}", json={"hidden": False})
+    assert lee.get(f"/api/records/{rid}").json()["gist"] == record["gist"]
     # Not even the search gives away what was said.
     assert lee.get("/api/records", params={"q": "출시"}).json()[0].get("hit") is None
     assert lee.get("/api/records", params={"q": "결제 기능"}).json() == []

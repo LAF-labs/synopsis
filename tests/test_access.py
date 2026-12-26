@@ -4,14 +4,20 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 
+def refused(client, rid: str, **more) -> int:
+    """The code that the recording page gets. Without one it would try again for ever."""
+    with client.websocket_connect(f"/api/records/{rid}/live", **more) as ws, pytest.raises(WebSocketDisconnect) as end:
+        ws.receive_json()
+    return end.value.code
+
+
 def test_everything_needs_sign_in(app, boss, record):
     stranger = TestClient(app)
     rid = record["id"]
     for path in ("/api/records", f"/api/records/{rid}", f"/api/records/{rid}/audio", f"/api/records/{rid}/export",
                  "/api/templates", "/api/terms", "/api/people", "/api/admin/users", "/api/admin/audit"):  # fmt: skip
         assert stranger.get(path).status_code == 401, path
-    with pytest.raises(WebSocketDisconnect), stranger.websocket_connect(f"/api/records/{rid}/live"):
-        pass
+    assert refused(stranger, rid) == 4401
 
 
 def test_others_cannot_tell_that_a_record_exists(join, record):
@@ -29,6 +35,7 @@ def test_others_cannot_tell_that_a_record_exists(join, record):
     ):
         r = other.request(method, f"/api/records/{rid}{path}", json={} if method == "PATCH" else None)
         assert r.status_code == 404, (method, path)
+    assert refused(other, rid) == refused(other, "no-such-record") == 4404
 
 
 def test_administrators_cannot_read_records_of_others(join, boss):
@@ -51,6 +58,7 @@ def test_sharing_to_view_and_to_edit(join, boss, record):
     boss.put(f"/api/records/{rid}/shares", json={"user_id": lee.user_id, "access": "edit"})
     assert lee.patch(line, json={"checked": True}).status_code == 200
     assert lee.delete(f"/api/records/{rid}").status_code == 403
+    assert refused(lee, rid) == 4404 and refused(boss, rid) == 4409
     boss.delete(f"/api/records/{rid}")
     assert lee.get(f"/api/records/{rid}").status_code == 404
     boss.post(f"/api/records/{rid}/restore")
@@ -90,8 +98,7 @@ def test_requests_from_other_sites_are_refused(boss, record):
     away = {"Origin": "https://evil.example"}
     assert boss.delete(f"/api/records/{record['id']}", headers=away).status_code == 403
     rid = start(boss)
-    with pytest.raises(WebSocketDisconnect), boss.websocket_connect(f"/api/records/{rid}/live", headers=away):
-        pass
+    assert refused(boss, rid, headers=away) == 4403
 
 
 def test_setup_only_works_once(app, boss):

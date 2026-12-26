@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 
 from .config import config
 from .export import HIDDEN, Options, Sheet, build, line_text, mask
+from .records import outward
 from .work import speaker_label
 
 VERSION = 1  # of the JSON document. Adding a name keeps the version, changing or removing one does not.
@@ -107,6 +108,7 @@ def document(record: dict[str, Any], options: Options, place: str = "", referenc
     clean = mask if options.masked else (lambda s: s)
     names = {s["idx"]: s["name"] for s in record["speakers"]}
     paper = next((s for s in record["sheets"] if s["id"] == options.sheet), record)
+    title, gist = outward(record, record["form"], paper)
     hidden = {u["id"] for u in record["utterances"] if u["hidden"]}
     sections = []
     for section in paper["form"]["sections"] if options.note else []:
@@ -133,7 +135,7 @@ def document(record: dict[str, Any], options: Options, place: str = "", referenc
         "version": VERSION,
         "id": record["id"],
         "reference": reference,
-        "title": clean(record["title"]),
+        "title": clean(title),
         "form": paper["form"]["name"],
         "place": place,
         "recorded_at": datetime.fromtimestamp(record["recorded_at"], ZoneInfo(config().timezone)).isoformat(
@@ -144,7 +146,7 @@ def document(record: dict[str, Any], options: Options, place: str = "", referenc
         "people_told": bool(record["consent"].get("told")),
         "masked": options.masked,
         "speakers": [{"id": s["idx"], "name": speaker_label(s["idx"], names)} for s in record["speakers"]],
-        "summary": clean(paper["gist"]) if options.note and not options.checked else "",
+        "summary": clean(gist) if options.note and not options.checked else "",
         "sections": sections,
         "utterances": [
             {

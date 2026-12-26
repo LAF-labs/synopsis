@@ -45,6 +45,17 @@ def form_of(template: dict[str, Any]) -> str:
     return dumps({k: template[k] for k in ("id", "name", "roles", "sections", "tone")})
 
 
+def untitled(form: dict[str, Any]) -> str:
+    return f"{form['name']} 기록"
+
+
+def outward(record: dict[str, Any], form: dict[str, Any], paper: dict[str, Any] | None = None) -> tuple[str, str]:
+    """Title and summary for those who may not read the words that were left out: neither cites the words it came from."""
+    paper = paper or record
+    kept = record["titled"] or not record["unsaid"]  # a title that a person gave is theirs
+    return record["title"] if kept else untitled(form), "" if paper["unsaid"] else paper["gist"]
+
+
 def correct(text: str, fixes: dict[str, str]) -> str:
     """Put right what was misheard, all in one pass. A right word stays as it is, even when it contains a wrong one."""
     if not fixes:
@@ -128,7 +139,7 @@ class Store:
             " context, other_language, consent, file_key, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             record_id,
             owner_id,
-            title or f"{template['name']} 기록",
+            title or untitled(template),
             int(bool(title)),
             form_of(template),
             NEW,
@@ -159,7 +170,8 @@ class Store:
         for word in words:
             like = "%" + re.sub(r"([\\%_])", r"\\\1", word) + "%"
             where += (
-                " AND (r.title LIKE ? ESCAPE '\\' OR r.gist LIKE ? ESCAPE '\\'"
+                f" AND ((({WORDS} OR r.titled OR NOT r.unsaid) AND r.title LIKE ? ESCAPE '\\')"
+                f" OR (({WORDS} OR NOT r.unsaid) AND r.gist LIKE ? ESCAPE '\\')"
                 " OR EXISTS (SELECT 1 FROM items i WHERE i.record_id = r.id AND i.text LIKE ? ESCAPE '\\'"
                 # The same lines that `full` leaves out for people who may only read the note
                 f" AND ({WORDS} OR i.cites = '[]' OR EXISTS (SELECT 1 FROM utterances u WHERE u.hidden = 0"
@@ -167,9 +179,10 @@ class Store:
                 f" OR ({WORDS} AND EXISTS (SELECT 1 FROM utterances u WHERE u.record_id = r.id"
                 " AND (u.text LIKE ? ESCAPE '\\' OR u.translated LIKE ? ESCAPE '\\'))))"
             )
-            args += [like] * 3 + [user_id] * 4 + [like] * 2
+            me = [user_id] * 2
+            args += [*me, like, *me, like, like, *me, *me, like, like]
         rows = self.db.all(
-            "SELECT r.id, r.title, r.gist, r.status, r.step, r.progress, r.recorded_at, r.duration_ms, r.deleted_at,"
+            "SELECT r.id, r.title, r.titled, r.gist, r.unsaid, r.status, r.step, r.progress, r.recorded_at, r.duration_ms, r.deleted_at,"
             f" r.template, r.owner_id, o.name AS owner_name, {WORDS} AS words,"
             " (SELECT count(*) FROM items i WHERE i.record_id = r.id AND i.sheet = 0) AS items,"
             " (SELECT count(*) FROM items i WHERE i.record_id = r.id AND i.sheet = 0 AND i.checked_at IS NOT NULL) AS checked"
@@ -182,8 +195,13 @@ class Store:
             form = json.loads(row.pop("template"))
             row |= {"form": form["name"], "form_id": form["id"], "mine": row.pop("owner_id") == user_id}
             row["shape"] = self.shape(row["id"], row["duration_ms"])
-            if row.pop("words") and words:
+            brief = outward(row, form)
+            row["brief"] = f"{brief[0]}: {brief[1]}" if brief[1] else ""  # to go into another record
+            if not row.pop("words"):
+                row["title"], row["gist"] = brief
+            elif words:
                 row["hit"] = self._hit(row["id"], words[0])
+            del row["titled"], row["unsaid"]
         return rows
 
     def shape(self, record_id: str, duration_ms: int, bins: int = 96) -> list[int]:
@@ -239,7 +257,7 @@ class Store:
         out["sheets"] = [
             s | {"form": json.loads(s.pop("template"))}
             for s in self.db.all(
-                "SELECT id, template, gist, stale, error FROM sheets WHERE record_id = ? ORDER BY id", rid
+                "SELECT id, template, gist, stale, unsaid, error FROM sheets WHERE record_id = ? ORDER BY id", rid
             )
         ]
         out["pending"] = self.pending(rid)
@@ -251,6 +269,9 @@ class Store:
             and any(u["other"] is None for u in out["utterances"])
         )
         if record["access"] == "note":
+            for s in out["sheets"]:
+                s["gist"] = outward(record, out["form"], s)[1]
+            out["title"], out["gist"] = outward(record, out["form"])
             hidden = {u["id"] for u in out["utterances"] if u["hidden"]}
             out["items"] = [i for i in out["items"] if not i["cites"] or set(i["cites"]) - hidden]
             out |= {k: [] for k in ("utterances", "notes", "questions", "passages")} | {"audio": "none", "context": ""}
@@ -386,7 +407,10 @@ class Store:
             return count
 
     def merge_speakers(self, record_id: str, source: int, target: int) -> None:
+        """Raises ValueError when the other speaker is not there: the words would belong to nobody."""
         with self.db.write() as con:
+            if not self.db.value("SELECT 1 FROM speakers WHERE record_id = ? AND idx = ?", record_id, target):
+                raise ValueError("합칠 화자가 없습니다. 화면을 새로 고친 뒤 다시 해 주세요.")
             con.execute(
                 "UPDATE utterances SET speaker = ? WHERE record_id = ? AND speaker = ?", (target, record_id, source)
             )
@@ -394,9 +418,14 @@ class Store:
             self._mark_stale(con, record_id)
 
     def name_speaker(self, record_id: str, index: int, name: str) -> None:
-        """Name a speaker, in the note as well: it may call them by their number."""
+        """Name a speaker, in the note as well: it may call them by their number. An earlier name can't be told
+        from the same word meaning something else (환자, 김), so then the note has to be written again."""
         label = re.compile(rf"화자 {index + 1}(?!\d)")
         with self.db.write() as con:
+            before = self.db.one("SELECT name, guess FROM speakers WHERE record_id = ? AND idx = ?", record_id, index)
+            called = (before["name"] or before["guess"]) if before else ""
+            if called and called != name:
+                self._mark_stale(con, record_id)
             con.execute("INSERT OR IGNORE INTO speakers (record_id, idx) VALUES (?,?)", (record_id, index))
             con.execute("UPDATE speakers SET name = ? WHERE record_id = ? AND idx = ?", (name, record_id, index))
             if not name:
@@ -514,6 +543,7 @@ class Store:
         joined = self.db.value("SELECT joined_ms FROM records WHERE id = ?", record_id)
         with self.db.write() as con:
             self.touch(record_id, audio="deleted", joined_ms=0)
+            con.execute("DELETE FROM carried WHERE record_id = ?", (record_id,))
             if joined:  # the new part is gone with its sound, and what was there before is whole
                 self.forget_from(con, record_id, joined)
                 self.touch(record_id, status=READY, step="", error="", duration_ms=joined)

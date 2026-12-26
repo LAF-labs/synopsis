@@ -56,7 +56,7 @@ export function PreparePage({ templateId }: { templateId: string }) {
     api.get<Record<string, string>>("/languages").then(setLanguages, fail);
   }, []);
   useEffect(() => {
-    api.get<Entry[]>(`/records${folder ? `?folder=${folder}` : ""}`).then((all) => setPast(all.filter((r) => r.gist).slice(0, 30)), fail);
+    api.get<Entry[]>(`/records${folder ? `?folder=${folder}` : ""}`).then((all) => setPast(all.filter((r) => r.brief).slice(0, 30)), fail);
   }, [folder]);
 
   const latest = useRef(context); // the person may go on typing while a file is read
@@ -81,6 +81,11 @@ export function PreparePage({ templateId }: { templateId: string }) {
     };
     return (await api.post<{ id: string }>("/records", body)).id;
   };
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => void (gone.current = true);
+  }, []);
   const start = async () => {
     if (settings.consent_required && !told) {
       setAsked(true);
@@ -99,6 +104,7 @@ export function PreparePage({ templateId }: { templateId: string }) {
       } else {
         await mic.stop();
         const source = await listen(device, withCall); // ask for the microphone before making a record
+        if (gone.current) return void source.stop(); // it can take a while, and the person went elsewhere
         try {
           const id = await create();
           hand(id, source);
@@ -237,7 +243,7 @@ export function PreparePage({ templateId }: { templateId: string }) {
                       value=""
                       onChange={(e) => {
                         const r = past.find((p) => p.id === e.target.value);
-                        if (r) setContext((old) => add(old, `지난번(${day(r.recorded_at)}) ${r.title}: ${r.gist}`));
+                        if (r) setContext((old) => add(old, `지난번(${day(r.recorded_at)}) ${r.brief}`));
                       }}
                     >
                       <option value="">지난 기록에서 가져오기</option>
@@ -351,15 +357,21 @@ function useMicTest(device: string) {
   const [noisy, setNoisy] = useState(false);
   const source = useRef<Source | null>(null);
   const meter = useRef<HTMLElement>(null);
+  const wanted = useRef<object | null>(null); // the microphone being opened, which takes a while
   const stop = async () => {
+    wanted.current = null;
     const s = source.current;
     source.current = null;
     setOn(false);
     await s?.stop();
   };
   const start = async () => {
+    if (wanted.current) return;
+    const me = {};
+    wanted.current = me;
     try {
       const s = await listen(device, false);
+      if (wanted.current !== me) return void s.stop();
       source.current = s;
       let level = 0;
       const room = new Room();
@@ -372,6 +384,8 @@ function useMicTest(device: string) {
       setOn(true);
     } catch (e) {
       fail(e);
+    } finally {
+      if (wanted.current === me) wanted.current = null;
     }
   };
   // Another microphone ends the test of the last one

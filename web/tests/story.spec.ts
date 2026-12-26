@@ -147,7 +147,7 @@ test("a loud room is told before and while recording", async ({ page }) => {
 test("a lost connection loses no sound", async ({ page }) => {
   let cut = false;
   let line: { close: () => Promise<void> } | undefined;
-  await page.routeWebSocket(/\/live$/, (here) => {
+  await page.routeWebSocket(/\/live/, (here) => {
     if (cut) return void here.close();
     here.connectToServer();
     line = here;
@@ -171,6 +171,183 @@ test("a lost connection loses no sound", async ({ page }) => {
   const record = await (await page.request.get(`/api/records/${id}`)).json();
   const [minutes, seconds] = (shown ?? "").split(":").map(Number);
   expect(record.duration_ms / 1000).toBeGreaterThanOrEqual((minutes ?? 0) * 60 + (seconds ?? 0));
+});
+
+/** Starts a recording, and hands over the switch for its connection. */
+async function recordOn(page: Page) {
+  const net = { cut: false, line: undefined as { close: () => Promise<void> } | undefined, told: [] as string[] };
+  await page.routeWebSocket(/\/live/, (here) => {
+    if (net.cut) return void here.close();
+    const server = here.connectToServer();
+    here.onMessage((m) => {
+      if (typeof m === "string") net.told.push(m);
+      server.send(m);
+    });
+    net.line = here;
+  });
+  await signIn(page);
+  await prepare(page, "회의");
+  await page.getByText("참석한 사람 모두에게").click();
+  await page.getByRole("button", { name: "녹음 시작" }).click();
+  await expect(page.getByRole("timer")).toHaveText("00:02");
+  return net;
+}
+async function finish(page: Page) {
+  await page.getByRole("button", { name: "녹음 끝내기" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "녹음 끝내기" }).click();
+  await expect(page.locator(".item").first()).toBeVisible({ timeout: 20_000 });
+  const id = new URL(page.url()).pathname.split("/").pop();
+  return await (await page.request.get(`/api/records/${id}`)).json();
+}
+const shown = async (page: Page) => {
+  const [minutes, seconds] = ((await page.getByRole("timer").textContent()) ?? "").split(":").map(Number);
+  return (minutes ?? 0) * 60 + (seconds ?? 0);
+};
+
+test("two windows on one recording lose nothing of either", async ({ page, context }) => {
+  const net = await recordOn(page);
+  net.cut = true;
+  await net.line?.close();
+  await page.waitForTimeout(3000); // three seconds that only this window has
+  const other = await context.newPage();
+  await other.goto(page.url());
+  await other.getByRole("button", { name: "이어서 녹음" }).click();
+  await expect(other.getByText("녹음 중", { exact: true })).toBeVisible();
+  await other.waitForTimeout(5000);
+  net.cut = false;
+  await expect(page.getByText("다른 창에서 이 녹음을 이어받았습니다.")).toBeVisible({ timeout: 12_000 });
+  await expect(page.getByText(/아직 저장하지 못한 소리가 \d+초/)).toBeVisible();
+  await expect(other.getByText("녹음 중", { exact: true })).toBeVisible(); // it goes on undisturbed
+  const [mine, theirs] = [await shown(page), await shown(other)];
+  await page.getByRole("button", { name: "이어서 녹음" }).click();
+  await expect(other.getByText("다른 창에서 이 녹음을 이어받았습니다.")).toBeVisible();
+  await expect(page.getByText(/아직 저장하지 못한 소리가/)).toBeHidden();
+  await expect.poll(() => net.told.at(-1)).toContain("carried");
+  const [from, to] = JSON.parse(net.told.at(-1)!).carried; // what may have been heard by both, for the server to compare
+  expect((to - from) / 32000).toBeGreaterThan(2);
+  expect(from / 32000).toBeGreaterThan(theirs - 2);
+  const record = await finish(page);
+  expect(record.duration_ms / 1000).toBeGreaterThanOrEqual(mine + theirs - 3); // both have the first two seconds
+});
+
+test("sound that is carried over outlives a second takeover", async ({ page }) => {
+  await signIn(page);
+  await page.addInitScript(() => {
+    // The server lets this page wait for its answer, then hands the recording to another
+    const all: WebSocket[] = [];
+    window.WebSocket = class extends EventTarget {
+      static OPEN = 1;
+      readyState = 1;
+      bufferedAmount = 0;
+      onmessage?: (e: object) => void;
+      onclose?: (e: object) => void;
+      constructor() {
+        super();
+        const n = all.push(this as unknown as WebSocket);
+        const end = () => this.onclose?.({ code: 4000, reason: n === 1 ? "0" : "1920000" });
+        if (n === 1) setTimeout(() => this.onmessage?.({ data: '{"type":"ready","bytes":0,"captions":true}' }), 50);
+        setTimeout(end, n === 1 ? 2500 : 300);
+      }
+      send() {}
+      close() {}
+    } as unknown as typeof WebSocket;
+  });
+  await page.goto("/new");
+  await page.getByText("참석한 사람 모두에게").click();
+  await page.getByRole("button", { name: "녹음 시작" }).click();
+  const left = page.getByText(/아직 저장하지 못한 소리가 [2-9]초/);
+  await expect(left).toBeVisible();
+  await page.getByRole("button", { name: "이어서 녹음" }).click();
+  await expect(left).toBeHidden();
+  await expect(left).toBeVisible();
+});
+
+test("a recording that another window ends is over here too", async ({ page }) => {
+  await recordOn(page);
+  const id = new URL(page.url()).pathname.split("/").pop();
+  expect((await page.request.post(`/api/records/${id}/finish`, { data: {} })).ok()).toBe(true);
+  await expect(page.getByText("다른 창에서 녹음을 끝냈습니다.")).toBeVisible();
+  await expect(page.locator(".item").first()).toBeVisible({ timeout: 20_000 });
+});
+
+test("signed out while recording, it says so and goes on after signing in", async ({ page, context }) => {
+  const net = await recordOn(page);
+  net.cut = true;
+  await net.line?.close();
+  await page.waitForTimeout(2000);
+  await context.clearCookies();
+  net.cut = false;
+  await expect(page.getByText("로그인이 끝났습니다.")).toBeVisible({ timeout: 12_000 });
+  await expect(page.getByText(/아직 저장하지 못한 소리가/)).toBeVisible();
+  const before = await shown(page);
+  await page.getByRole("button", { name: "녹음 끝내기" }).click(); // not signed in yet: nothing may be lost by it
+  await page.getByRole("dialog").getByRole("button", { name: "녹음 끝내기" }).click();
+  await expect(page.getByText(/아직 저장하지 못한 소리가/)).toBeVisible();
+  const other = await context.newPage();
+  await signIn(other);
+  const record = await finish(page);
+  expect(record.duration_ms / 1000).toBeGreaterThanOrEqual(before);
+  expect(record.duration_ms / 1000).toBeLessThan(before + 2);
+});
+
+test("one microphone, however often it is asked for", async ({ page }) => {
+  await page.addInitScript(() => {
+    const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+    const all: MediaStreamTrack[] = [];
+    let wait = 0;
+    navigator.mediaDevices.getUserMedia = async (wish) => {
+      await new Promise((r) => setTimeout(r, wait));
+      const stream = await open(wish);
+      all.push(...stream.getAudioTracks());
+      return stream;
+    };
+    Object.assign(window, {
+      slow: () => (wait = 800),
+      unplug: () => all.at(-1)?.dispatchEvent(new Event("ended")),
+      live: () => all.filter((t) => t.readyState === "live").length,
+    });
+  });
+  await recordOn(page);
+  await page.evaluate("slow(), unplug()");
+  await expect(page.getByText("마이크가 빠졌습니다.")).toBeVisible();
+  const resume = page.getByRole("button", { name: "이어서 녹음" });
+  await resume.evaluate((b: HTMLElement) => (b.click(), b.click()));
+  await expect(page.getByText("녹음 중", { exact: true })).toBeVisible();
+  await page.waitForTimeout(1000);
+  expect(await page.evaluate("live()")).toBe(1);
+  // Ended while the microphone is still being opened
+  await page.evaluate("unplug()");
+  await resume.click();
+  await finish(page);
+  await page.waitForTimeout(1000);
+  expect(await page.evaluate("live()")).toBe(0);
+  // Gone from the page before it opens
+  await page.goto("/");
+  await page.evaluate("slow()");
+  await page.getByRole("link", { name: "새 기록" }).click();
+  await page.getByRole("button", { name: "소리 확인" }).click();
+  await page.goBack();
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate("live()")).toBe(0);
+});
+
+test("three voices become one", async ({ page }) => {
+  await signIn(page);
+  const made = await page.request.post("/api/records", { data: { template_id: "meeting", speakers: 3, consent: { told: true } } });
+  const { id } = await made.json();
+  await page.request.post(`/api/records/${id}/upload`, { data: readFileSync(SOUND) });
+  await page.goto(`/record/${id}`);
+  await expect(page.locator(".item").first()).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("button", { name: "화자 1, 화자 바꾸기" }).first().click();
+  await page.getByRole("button", { name: "이름 바꾸기" }).first().click();
+  await page.getByLabel("화자 3 합치기").selectOption("1");
+  await page.getByLabel("화자 2 합치기").selectOption("0");
+  await expect(page.getByLabel("화자 3 합치기")).toHaveValue("1"); // what was chosen still shows
+  await page.getByRole("dialog").getByRole("button", { name: "저장" }).click();
+  await expect(page.getByText("화자 이름을 바꿨습니다")).toBeVisible();
+  const record = await (await page.request.get(`/api/records/${id}`)).json();
+  expect(new Set(record.utterances.map((u: { speaker: number }) => u.speaker))).toEqual(new Set([0]));
+  expect(record.speakers).toHaveLength(1);
 });
 
 test("upload, correct, approve, ask and take out @phone", async ({ page }) => {

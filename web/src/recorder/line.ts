@@ -8,23 +8,38 @@ export interface LineEvents {
   /** A new heading, or the last one with more under it. */
   onPassage(passage: Passage): void;
   onReady(captions: boolean): void;
-  /** Recording cannot go on: signed out, opened elsewhere, or already finished. */
-  onEnd(reason: string): void;
+  /** Recording cannot go on: signed out, opened elsewhere, or already finished (`done`). */
+  onEnd(reason: string, done: boolean): void;
 }
 
-const BYTES_PER_MS = 32;
+export const BYTES_PER_MS = 32;
 const PACKET = 32000 * 4;
+const [TAKEN, DONE] = [4000, 4409];
+/** Why the server ends a connection for good (server/synopsis/api/live.py). */
+const OVER: Record<number, string> = {
+  [TAKEN]: "다른 창에서 이 녹음을 이어받았습니다.",
+  4401: "로그인이 끝났습니다. 새 창에서 다시 로그인하면 이어서 녹음할 수 있습니다.",
+  4403: "이 주소에서는 녹음할 수 없습니다.",
+  4404: "이 기록에는 녹음할 수 없습니다.",
+  [DONE]: "다른 창에서 녹음을 끝냈습니다.",
+};
 const SILENCE = 8000; // the server confirms every second or so; this long without a word means the line is dead
 
 /**
  * Carries the sound to the server. Every packet says where it starts, the server says how much it has,
  * and nothing is thrown away here before the server has it. A lost connection costs nothing.
+ *
+ * One page records at a time. When another one takes over, the server says where the sound of this one ends,
+ * so that the sound of the other is never taken for it. What had not arrived yet can go on with a new line.
  */
 export class Line {
   private socket: WebSocket | null = null;
-  private waiting: Uint8Array<ArrayBuffer>[] = []; // sound the server has not confirmed
+  private readonly page = Array.from(crypto.getRandomValues(new Uint32Array(3)), (n) => n.toString(36)).join("");
+  private ended = 0; // the code the server gave
+  private reached = 0; // how far has ever been sent
   private base = 0; // where `waiting` starts
   private sent = 0; // how far has been sent on this connection
+  private carried: [number, number] | null = null; // from where to where the sound is older than this page's turn
   private ready = false;
   private begun = false;
   private tries = 0;
@@ -35,6 +50,7 @@ export class Line {
   constructor(
     private readonly recordId: string,
     private readonly events: LineEvents,
+    private waiting: Uint8Array<ArrayBuffer>[] = [], // sound the server has not confirmed
   ) {
     this.connect();
   }
@@ -64,22 +80,19 @@ export class Line {
     if (this.closed) return;
     this.events.onState("connecting");
     this.heard = Date.now();
-    const url = `${location.origin.replace(/^http/, "ws")}/api/records/${this.recordId}/live`;
+    const url = `${location.origin.replace(/^http/, "ws")}/api/records/${this.recordId}/live?page=${this.page}`;
     const socket = new WebSocket(url);
     this.socket = socket;
     socket.onmessage = (e) => this.receive(JSON.parse(e.data));
     socket.onclose = (e) => {
       if (this.socket !== socket || this.closed) return;
       this.ready = false;
-      const over: Record<number, string> = {
-        4000: "다른 창에서 이 녹음을 이어받았습니다.",
-        4401: "로그인이 끝났습니다. 다시 로그인하면 이어서 녹음할 수 있습니다.",
-        4403: "이 주소에서는 녹음할 수 없습니다.",
-        4409: "이미 끝난 녹음입니다.",
-      };
-      if (over[e.code]) {
+      const reason = OVER[e.code];
+      if (reason) {
         this.close();
-        this.events.onEnd(over[e.code] as string);
+        this.ended = e.code;
+        if (e.code === TAKEN && this.begun) this.confirm(Number(e.reason));
+        this.events.onEnd(reason, e.code === DONE);
         return;
       }
       this.lost();
@@ -99,7 +112,11 @@ export class Line {
   private receive(m: any): void {
     this.heard = Date.now();
     if (m.type === "ready") {
-      if (!this.begun) this.base = m.bytes;
+      // More than was ever sent from here comes from another page, and the server has forgotten who took over
+      if (!this.begun || m.bytes > this.reached) {
+        this.base = m.bytes;
+        this.carried = this.unsaved ? [this.base, this.total] : null;
+      }
       this.begun = true;
       // A power cut can take back what the server had. Silence fills the gap, so that what follows keeps its time.
       while (this.base > m.bytes) {
@@ -109,8 +126,10 @@ export class Line {
       }
       this.tries = 0;
       this.confirm(m.bytes);
-      this.sent = Math.max(this.base, m.bytes);
+      this.sent = this.reached = Math.max(this.base, m.bytes);
       this.ready = true;
+      // The page before may have heard the same words. They are kept, but need not be written down twice.
+      if (this.carried) this.socket?.send(JSON.stringify({ carried: this.carried }));
       this.events.onReady(m.captions);
       this.events.onState("open");
       this.flush();
@@ -152,6 +171,7 @@ export class Line {
       }
       this.socket?.send(packet);
       this.sent = start + size;
+      this.reached = Math.max(this.reached, this.sent);
       parts = [];
       size = 0;
       start = -1;
@@ -168,7 +188,15 @@ export class Line {
     send();
   }
 
-  /** Resolves when the server has everything. */
+  /** The line to go on with once this one is over. It carries what has not reached the server. */
+  next(): Line {
+    if (this.ended === TAKEN) return new Line(this.recordId, this.events, this.waiting);
+    this.closed = false; // signed in again: the server still knows how much of it came
+    this.connect();
+    return this;
+  }
+
+  /** Resolves when the server has everything, or when the line is over. */
   async drained(): Promise<void> {
     while (this.unsaved > 0 && !this.closed) await new Promise((r) => setTimeout(r, 100));
   }
@@ -177,5 +205,6 @@ export class Line {
     this.closed = true;
     clearTimeout(this.timer);
     this.socket?.close();
+    this.socket = null;
   }
 }

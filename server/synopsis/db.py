@@ -131,6 +131,36 @@ MIGRATIONS = [
     CREATE INDEX outbox_program ON outbox (program_id, taken_at);
     CREATE INDEX outbox_record ON outbox (record_id);
     """,
+    # unsaid: the summary (and a title that the model gave) was written while words were still in that a person has
+    # left out since. Nobody who may not read those words sees it until it is written again.
+    """
+    ALTER TABLE records ADD COLUMN unsaid INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE sheets ADD COLUMN unsaid INTEGER NOT NULL DEFAULT 0;
+    UPDATE records SET unsaid = 1 WHERE stale = 1
+      AND EXISTS (SELECT 1 FROM utterances u WHERE u.record_id = records.id AND u.hidden = 1);
+    UPDATE sheets SET unsaid = 1 WHERE stale = 1
+      AND EXISTS (SELECT 1 FROM utterances u WHERE u.record_id = sheets.record_id AND u.hidden = 1);
+    """,
+    # The database keeps `unsaid` right by itself, so that it also is after a while with the version before. A
+    # title that it kept may still say them. (It does clear the mark of a paper that words are left out of while it is
+    # being written.)
+    # carried: sound that a page still held when another took over, and that was put behind the rest later.
+    """
+    CREATE TRIGGER words_left_out AFTER UPDATE OF hidden ON utterances WHEN NEW.hidden != OLD.hidden AND (NEW.hidden = 1
+      OR NOT EXISTS (SELECT 1 FROM utterances u WHERE u.record_id = NEW.record_id AND u.hidden = 1))
+    BEGIN
+      UPDATE records SET unsaid = NEW.hidden WHERE id = NEW.record_id;
+      UPDATE sheets SET unsaid = NEW.hidden WHERE record_id = NEW.record_id;
+    END;
+    CREATE TRIGGER note_written AFTER UPDATE OF stale ON records WHEN NEW.stale = 0 AND NEW.status = 'ready'
+      AND (NEW.titled = 1 OR NEW.title != OLD.title)
+    BEGIN UPDATE records SET unsaid = 0 WHERE id = NEW.id; END;
+    CREATE TRIGGER sheet_written AFTER UPDATE OF stale ON sheets WHEN NEW.stale = 0
+    BEGIN UPDATE sheets SET unsaid = 0 WHERE id = NEW.id; END;
+    CREATE TABLE carried (
+      record_id TEXT NOT NULL REFERENCES records ON DELETE CASCADE, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+      PRIMARY KEY (record_id, start_ms));
+    """,
 ]
 
 
