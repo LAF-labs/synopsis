@@ -355,8 +355,6 @@ class Store:
                 con.execute(
                     "INSERT OR IGNORE INTO speakers (record_id, idx) VALUES (?, ?)", (record_id, values["speaker"])
                 )
-            if "hidden" in values:
-                self._mark_unsaid(con, record_id, values["hidden"])
             self._mark_stale(con, record_id)
 
     def split_utterance(self, record_id: str, utterance_id: int, at: int, user_id: str) -> int:
@@ -446,13 +444,6 @@ class Store:
             con.execute("UPDATE sheets SET gist = ? WHERE id = ?", (change(s["gist"]), s["id"]))
         gist = self.db.value("SELECT gist FROM records WHERE id = ?", record_id)
         con.execute("UPDATE records SET gist = ? WHERE id = ?", (change(gist), record_id))
-
-    def _mark_unsaid(self, con: Any, record_id: str, hidden: bool) -> None:
-        """Words were left out of what was already written, or put back in."""
-        if not hidden and self.db.value("SELECT 1 FROM utterances WHERE record_id = ? AND hidden = 1", record_id):
-            return  # others are still out
-        con.execute("UPDATE records SET unsaid = ? WHERE id = ?", (int(hidden), record_id))
-        con.execute("UPDATE sheets SET unsaid = ? WHERE record_id = ?", (int(hidden), record_id))
 
     @staticmethod
     def _mark_stale(con: Any, record_id: str) -> None:
@@ -552,6 +543,7 @@ class Store:
         joined = self.db.value("SELECT joined_ms FROM records WHERE id = ?", record_id)
         with self.db.write() as con:
             self.touch(record_id, audio="deleted", joined_ms=0)
+            con.execute("DELETE FROM carried WHERE record_id = ?", (record_id,))
             if joined:  # the new part is gone with its sound, and what was there before is whole
                 self.forget_from(con, record_id, joined)
                 self.touch(record_id, status=READY, step="", error="", duration_ms=joined)

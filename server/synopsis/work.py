@@ -20,6 +20,7 @@ from .audio import MP3_PER_MS, RATE, AudioError, decode, encode_mp3, noisy, to_f
 from .db import Database, dumps, now
 from .directory import Directory, sign_out_gone
 from .records import FAILED, PAUSED, READY, SILENCE, WORKING, Store, correct, untitled
+from .speech.again import first_time, heard_before, missed, silence
 from .speech.asr import SECOND, Desk
 from .speech.diarize import FRAME_MS, Turn, frame_energy, go_on_from, make_diarizer, segments, speech_map
 from .speech.vad import voiced
@@ -319,6 +320,7 @@ class Workers:
         turns: list[Turn] = make_diarizer(cfg).turns(sound, record["speakers_hint"], report)
         floor = speech_map(turns, heard, length_ms)
         known: dict[int, int] = {}  # voices of the new part that were there before
+        told: list[dict[str, Any]] = []
         if joined:
             told = store.db.all(
                 "SELECT start_ms, end_ms, speaker FROM utterances WHERE record_id = ? AND start_ms < ?", rid, joined
@@ -328,28 +330,44 @@ class Workers:
                 [(u["start_ms"], u["end_ms"], u["speaker"]) for u in told if u["speaker"] is not None],
             )
             floor[: joined // FRAME_MS] = -1
+        echoes = [
+            echo
+            for part in store.db.all("SELECT start_ms, end_ms FROM carried WHERE record_id = ? ORDER BY start_ms", rid)
+            if joined <= part["start_ms"] < length_ms
+            for echo in heard_before(sound, part["start_ms"], min(part["end_ms"], length_ms))
+        ]
         taken = store.db.value("SELECT max(idx) FROM speakers WHERE record_id = ?", rid) if joined else None
-        parts = segments(floor, frame_energy(sound))
+        energy = frame_energy(sound)
 
         report = self._progress(rid, "words")
         words = [t["word"] for t in store.terms()]
         fixes = store.corrections()
-        waiting = []
-        for start, end, speaker in parts:
-            a, b = max(0, start - PAD_MS), min(length_ms, end + PAD_MS)
-            piece = sound[a * RATE // 1000 : b * RATE // 1000]
-            waiting.append(
-                (start, end, speaker, self.desk.submit(piece, words, other_language=record["other_language"]))
-            )
+
+        def write_down(floor: np.ndarray, report: Callable[[float], None]) -> list[tuple[int, int, int, str]]:
+            waiting = []
+            for start, end, speaker in segments(floor, energy):
+                a, b = max(0, start - PAD_MS), min(length_ms, end + PAD_MS)
+                piece = sound[a * RATE // 1000 : b * RATE // 1000]
+                waiting.append(
+                    (start, end, speaker, self.desk.submit(piece, words, other_language=record["other_language"]))
+                )
+            out = []
+            for n, (start, end, speaker, future) in enumerate(waiting, 1):
+                if text := correct(future.result(), fixes):
+                    out.append((start, end, speaker, text))
+                report(n / len(waiting))
+            return out
+
+        said = write_down(silence(floor, echoes), report)
+        if echoes:  # what one page heard too faintly to be written down, the other may have heard well
+            there = [(start, end) for start, end, *_ in said] + [(u["start_ms"], u["end_ms"]) for u in told]
+            said = sorted(said + write_down(missed(floor, echoes, there), lambda _: None))
         rows, order = [], dict(known)
         new = itertools.count(0 if taken is None else taken + 1)
-        for n, (start, end, speaker, future) in enumerate(waiting, 1):
-            text = correct(future.result(), fixes)
-            if text:
-                if speaker not in order:
-                    order[speaker] = next(new)
-                rows.append((rid, start, end, order[speaker], text, text))
-            report(n / len(waiting))
+        for start, end, speaker, text in said:
+            if speaker not in order:
+                order[speaker] = next(new)
+            rows.append((rid, start, end, order[speaker], text, text))
         if not rows:
             if joined:
                 return self._nothing_new(record, job, samples)
@@ -378,6 +396,9 @@ class Workers:
             con.executemany(
                 "INSERT OR IGNORE INTO speakers (record_id, idx) VALUES (?,?)", [(rid, i) for i in {r[3] for r in rows}]
             )
+            for old, (start, end) in before.items():
+                shift = first_time((start + end) // 2, echoes)
+                before[old] = (start - shift, end - shift)
             self._cite_anew(con, rid, before)
             con.execute(
                 "UPDATE records SET audio = 'kept', stale = 0, gist = iif(?, gist, ''),"
@@ -498,7 +519,7 @@ class Workers:
             con.execute(
                 "UPDATE records SET gist = ?, stale = 0, status = ?, step = '', progress = 1, error = '',"
                 " title = CASE WHEN titled = 1 THEN title WHEN ? != '' THEN ? WHEN unsaid = 1 THEN ? ELSE title END,"
-                " unsaid = 0, updated_at = ? WHERE id = ?",
+                " updated_at = ? WHERE id = ?",
                 (note.gist, READY, note.title, note.title, untitled(form), now(), rid),
             )
 

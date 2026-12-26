@@ -39,6 +39,7 @@ export class Line {
   private reached = 0; // how far has ever been sent
   private base = 0; // where `waiting` starts
   private sent = 0; // how far has been sent on this connection
+  private carried: [number, number] | null = null; // from where to where the sound is older than this page's turn
   private ready = false;
   private begun = false;
   private tries = 0;
@@ -112,7 +113,10 @@ export class Line {
     this.heard = Date.now();
     if (m.type === "ready") {
       // More than was ever sent from here comes from another page, and the server has forgotten who took over
-      if (!this.begun || m.bytes > this.reached) this.base = m.bytes;
+      if (!this.begun || m.bytes > this.reached) {
+        this.base = m.bytes;
+        this.carried = this.unsaved ? [this.base, this.total] : null;
+      }
       this.begun = true;
       // A power cut can take back what the server had. Silence fills the gap, so that what follows keeps its time.
       while (this.base > m.bytes) {
@@ -124,6 +128,8 @@ export class Line {
       this.confirm(m.bytes);
       this.sent = this.reached = Math.max(this.base, m.bytes);
       this.ready = true;
+      // The page before may have heard the same words. They are kept, but need not be written down twice.
+      if (this.carried) this.socket?.send(JSON.stringify({ carried: this.carried }));
       this.events.onReady(m.captions);
       this.events.onState("open");
       this.flush();

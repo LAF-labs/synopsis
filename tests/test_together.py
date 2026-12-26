@@ -203,6 +203,27 @@ def test_a_paper_that_cannot_be_written_says_so(boss, record, svc):
     assert after["status"] == "ready" and "연결할 수 없습니다" in after["sheets"][0]["error"]
 
 
+def test_what_was_left_out_is_known_even_after_the_version_before(boss, svc, record):
+    """A place can go back a version without its database. That version writes only what it knows, as here."""
+    rid, (one, two) = record["id"], [u["id"] for u in record["utterances"][:2]]
+    svc.db.run("INSERT INTO sheets (record_id, template, created_at) VALUES (?, '{}', 0)", rid)
+    unsaid = lambda: [svc.db.value(f"SELECT unsaid FROM {t}") for t in ("records", "sheets")]  # noqa: E731
+    hide = lambda u, out: svc.db.run("UPDATE utterances SET hidden = ? WHERE id = ?", out, u)  # noqa: E731
+    hide(one, 1)
+    hide(two, 1)
+    hide(one, 0)
+    assert unsaid() == [1, 1]
+    hide(two, 0)
+    assert unsaid() == [0, 0]
+    hide(one, 1)
+    svc.db.run("UPDATE records SET stale = 0, status = 'working' WHERE id = ?", rid)  # its note is still to come
+    svc.db.run("UPDATE sheets SET stale = 1")
+    assert unsaid() == [1, 1]
+    svc.db.run("UPDATE records SET stale = 0, status = 'ready' WHERE id = ?", rid)
+    svc.db.run("UPDATE sheets SET stale = 0")
+    assert unsaid() == [0, 0]
+
+
 def test_sharing_only_the_note(boss, join, record):
     lee = join("lee", "이간호")
     rid = record["id"]

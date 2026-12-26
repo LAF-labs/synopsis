@@ -175,10 +175,14 @@ test("a lost connection loses no sound", async ({ page }) => {
 
 /** Starts a recording, and hands over the switch for its connection. */
 async function recordOn(page: Page) {
-  const net = { cut: false, line: undefined as { close: () => Promise<void> } | undefined };
+  const net = { cut: false, line: undefined as { close: () => Promise<void> } | undefined, told: [] as string[] };
   await page.routeWebSocket(/\/live/, (here) => {
     if (net.cut) return void here.close();
-    here.connectToServer();
+    const server = here.connectToServer();
+    here.onMessage((m) => {
+      if (typeof m === "string") net.told.push(m);
+      server.send(m);
+    });
     net.line = here;
   });
   await signIn(page);
@@ -218,6 +222,9 @@ test("two windows on one recording lose nothing of either", async ({ page, conte
   await page.getByRole("button", { name: "이어서 녹음" }).click();
   await expect(other.getByText("다른 창에서 이 녹음을 이어받았습니다.")).toBeVisible();
   await expect(page.getByText(/아직 저장하지 못한 소리가/)).toBeHidden();
+  const [from, to] = JSON.parse(net.told.at(-1)!).carried; // what may have been heard by both, for the server to compare
+  expect((to - from) / 32000).toBeGreaterThan(2);
+  expect(from / 32000).toBeGreaterThan(theirs - 2);
   const record = await finish(page);
   expect(record.duration_ms / 1000).toBeGreaterThanOrEqual(mine + theirs - 3); // both have the first two seconds
 });

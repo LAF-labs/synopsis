@@ -90,6 +90,18 @@ class LiveSession:
                     self.captions = False
             return self._file.size
 
+    def carried(self, start: int, end: int, connection: object) -> None:
+        """The page that records says that these bytes are from before it took over. Some of it may be here already."""
+        with self._lock:
+            if self.closed or connection is not (self._holder and self._holder[1]):
+                return
+            self._store.db.run(
+                "INSERT OR REPLACE INTO carried (record_id, start_ms, end_ms) VALUES (?,?,?)",
+                self._record_id,
+                start // BYTES_PER_MS,
+                end // BYTES_PER_MS,
+            )
+
     def _listen(self, samples: np.ndarray) -> None:
         assert self._ear
         if self._follower:

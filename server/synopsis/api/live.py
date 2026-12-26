@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import secrets
 import struct
 import threading
@@ -92,6 +93,15 @@ class Hub:
             self.close(record_id)
 
 
+def _carried(text: str) -> tuple[int, int] | None:
+    try:
+        start, end = json.loads(text)["carried"]
+    except (ValueError, TypeError, KeyError):
+        return None
+    whole = all(isinstance(n, int) and 0 <= n < 2**40 for n in (start, end))
+    return (start, end) if whole and start < end else None
+
+
 @router.websocket("/records/{record_id}/live")
 async def live(socket: WebSocket, record_id: str) -> None:
     svc: Services = socket.app.state.services
@@ -133,6 +143,10 @@ async def live(socket: WebSocket, record_id: str) -> None:
             message = await socket.receive()
             if message["type"] == "websocket.disconnect":
                 break
+            if message.get("text"):
+                if part := _carried(message["text"]):
+                    await run_in_threadpool(session.carried, *part, outbox)
+                continue
             data = message.get("bytes")
             if not data or len(data) < 9 or len(data) > MAX_FRAME:
                 continue

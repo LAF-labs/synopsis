@@ -141,6 +141,24 @@ MIGRATIONS = [
     UPDATE sheets SET unsaid = 1 WHERE stale = 1
       AND EXISTS (SELECT 1 FROM utterances u WHERE u.record_id = sheets.record_id AND u.hidden = 1);
     """,
+    # The database keeps `unsaid` right by itself, so that it also is after a while with the version before. (That
+    # version clears it as well when words are left out while a paper is being written from them.)
+    # carried: sound that a page still held when another took over, and that was put behind the rest later.
+    """
+    CREATE TRIGGER words_left_out AFTER UPDATE OF hidden ON utterances WHEN NEW.hidden != OLD.hidden AND (NEW.hidden = 1
+      OR NOT EXISTS (SELECT 1 FROM utterances u WHERE u.record_id = NEW.record_id AND u.hidden = 1))
+    BEGIN
+      UPDATE records SET unsaid = NEW.hidden WHERE id = NEW.record_id;
+      UPDATE sheets SET unsaid = NEW.hidden WHERE record_id = NEW.record_id;
+    END;
+    CREATE TRIGGER note_written AFTER UPDATE OF stale ON records WHEN NEW.stale = 0 AND NEW.status = 'ready'
+    BEGIN UPDATE records SET unsaid = 0 WHERE id = NEW.id; END;
+    CREATE TRIGGER sheet_written AFTER UPDATE OF stale ON sheets WHEN NEW.stale = 0
+    BEGIN UPDATE sheets SET unsaid = 0 WHERE id = NEW.id; END;
+    CREATE TABLE carried (
+      record_id TEXT NOT NULL REFERENCES records ON DELETE CASCADE, start_ms INTEGER NOT NULL, end_ms INTEGER NOT NULL,
+      PRIMARY KEY (record_id, start_ms));
+    """,
 ]
 
 
