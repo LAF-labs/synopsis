@@ -230,6 +230,30 @@ test("two windows on one recording lose nothing of either", async ({ page, conte
   expect(record.duration_ms / 1000).toBeGreaterThanOrEqual(mine + theirs - 3); // both have the first two seconds
 });
 
+test("a memo that could not be saved stays in its box", async ({ page }) => {
+  await recordOn(page);
+  await page.getByRole("tab", { name: "메모" }).click();
+  const box = page.getByLabel("메모", { exact: true });
+  let answer: (() => void) | undefined;
+  await page.route("**/notes", async (route) => {
+    await new Promise<void>((r) => (answer = r));
+    await route.abort();
+  });
+  await box.fill("혈압약 확인");
+  await box.press("Enter");
+  await expect(box).toHaveValue("");
+  await box.pressSequentially("다음 메모");
+  answer?.();
+  await expect(page.locator(".toast")).toBeVisible();
+  await expect(box).toHaveValue("혈압약 확인 다음 메모");
+  await expect(page.locator(".margin-note")).toHaveCount(0);
+  await page.unroute("**/notes");
+  await box.press("Enter");
+  await expect(page.locator(".margin-note")).toHaveText(/혈압약 확인 다음 메모/);
+  await expect(box).toHaveValue("");
+  await finish(page);
+});
+
 test("sound that is carried over outlives a second takeover", async ({ page }) => {
   await signIn(page);
   await page.addInitScript(() => {
@@ -587,6 +611,40 @@ test("a folder gathers talks and answers across them", async ({ page }) => {
   await expect(page.locator(".claim")).toContainText("1월 12일에 출시하기로 함");
   await page.locator(".claim a").first().click();
   await expect(page.locator(".line.lit")).toHaveCount(1);
+});
+
+test("a file that arrived is kept even if the answer got lost", async ({ page }) => {
+  await signIn(page);
+  await prepare(page, "회의");
+  await page.route("**/upload", async (route) => {
+    await route.fetch({ postData: readFileSync(SOUND) }); // a route is not shown the bytes of a file
+    await route.abort();
+  });
+  await page.getByLabel("파일 올리기", { exact: true }).check();
+  await page.getByLabel("녹음 파일 고르기").setInputFiles(SOUND);
+  await page.getByText("참석한 사람 모두에게").click();
+  await page.getByRole("button", { name: "올리고 받아쓰기" }).click();
+  await expect(page.locator(".line").first()).toBeVisible({ timeout: 30_000 });
+});
+
+test("removing a folder does not open the next one for changes", async ({ page }) => {
+  await signIn(page);
+  await page.getByRole("button", { name: "새 폴더" }).click();
+  await page.getByLabel("이름").fill("잠깐 쓸 폴더");
+  await page.getByRole("button", { name: "만들기" }).click();
+  await expect(page.getByRole("heading", { name: "잠깐 쓸 폴더" })).toBeVisible();
+  const menu = page.getByRole("button", { name: "폴더 메뉴" });
+  await menu.click();
+  await menu.focus();
+  await page.keyboard.press("ArrowUp"); // from the button up is the last
+  await expect(page.locator(".menu button, .menu a").last()).toBeFocused();
+  await page.getByRole("button", { name: "폴더 고치기" }).click();
+  await page.getByRole("button", { name: "폴더 없애기" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "폴더 없애기" }).click();
+  await expect(page.getByText("폴더를 없앴습니다")).toBeVisible();
+  await page.getByRole("link", { name: "1월 출시" }).first().click();
+  await expect(page.getByRole("heading", { name: "1월 출시" })).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
 test("everything can be found and opened from the keys @phone", async ({ page }) => {

@@ -309,7 +309,8 @@ def misheard(text: str, other: str) -> str:
 
 
 def _shown(n: float) -> str:
-    return f"{n:g}" if n < 1e6 else f"{n:,.0f}"
+    text = f"{n:.6f}" if n < 1e6 else f"{n:,.6f}"
+    return text.rstrip("0").rstrip(".")
 
 
 def _compound(text: str) -> float:

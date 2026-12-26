@@ -9,12 +9,11 @@ from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
-from starlette.requests import ClientDisconnect
 
 from .. import export, move
 from ..db import dumps, now
 from ..gather import gather
-from ..records import FAILED, LEVELS, NAMES, NEW, PAUSED, READY, RECORDING, WORKING, form_of
+from ..records import FAILED, LEVELS, NAMES, NEW, PAUSED, READY, RECORDING, WORKING, correct, form_of
 from ..work import UNCHECKED, checked_lines, transcript_lines
 from ..writer.notes import EXTRA, answer_across, answer_question
 from ..writer.templates import BUILTIN_BY_ID
@@ -28,6 +27,8 @@ Words = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 Name = Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)]
 
 Extra = Annotated[str, StringConstraints(strip_whitespace=True, max_length=EXTRA)]
+
+UNWRITTEN = "이어서 녹음한 부분을 아직 다 받아쓰지 못했습니다. ‘다시 시도’를 누른 뒤에 고쳐 주세요."
 
 
 class Consent(BaseModel):
@@ -147,7 +148,7 @@ def _written(svc: Services, record: dict[str, Any], utterance_id: int) -> None:
     """What was written along in a new part is replaced once that part is written down, corrections and all."""
     start = svc.db.value("SELECT start_ms FROM utterances WHERE id = ? AND record_id = ?", utterance_id, record["id"])
     if record["joined_ms"] and start is not None and start >= record["joined_ms"]:
-        raise HTTPException(409, "이 부분은 아직 다 받아쓰지 못했습니다. ‘다시 시도’를 누른 뒤에 고쳐 주세요.")
+        raise HTTPException(409, UNWRITTEN)
 
 
 def _once(svc: Services, log: Log, user: User, action: str, record_id: str) -> None:
@@ -271,7 +272,7 @@ async def upload(record_id: str, request: Request, user: Me, svc: Svc) -> dict:
             f.sync()
         if not size:
             raise HTTPException(422, "빈 파일입니다.")
-    except (HTTPException, ClientDisconnect):
+    except BaseException:  # refused, cut off, or a full disk: a record without its sound is of no use
         svc.store.destroy(record_id)
         raise
     svc.workers.add(record_id, "speech")
@@ -440,6 +441,11 @@ def split_utterance(record_id: str, utterance_id: int, body: Split, user: Me, sv
 @router.post("/{record_id}/replace")
 def replace(record_id: str, body: Replace, user: Me, svc: Svc, log: Log) -> dict:
     record = _settled(svc.store.access(record_id, user, "edit"))
+    new = "SELECT text FROM utterances WHERE record_id = ? AND start_ms >= ?"
+    if record["joined_ms"] and any(
+        correct(u["text"], {body.old: body.new}) != u["text"] for u in svc.db.all(new, record_id, record["joined_ms"])
+    ):
+        raise HTTPException(409, UNWRITTEN)
     count = svc.store.replace_text(record_id, body.old, body.new, user["id"])
     if body.remember and len(body.old) > 1:  # one letter would also change other words
         back = svc.db.one("SELECT * FROM terms WHERE word = ?", body.old)

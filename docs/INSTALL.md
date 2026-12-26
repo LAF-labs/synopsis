@@ -79,7 +79,7 @@ Active Directory나 다른 LDAP 서버의 아이디와 비밀번호로 들어올
 
 ## 설정
 
-모두 환경 변수입니다.
+모두 환경 변수입니다. Docker에서는 `deploy/.env`에 적습니다. 폴더와 화면의 위치, `SYNOPSIS_INSECURE_HTTP`, `SYNOPSIS_ALLOW_PUBLIC_MODELS`는 Docker에서 정해져 있어 바꿀 수 없습니다. 회사 계정은 `.env.example`의 `LDAP_`, `OIDC_` 항목을 씁니다.
 
 | 이름 | 기본값 | 뜻 |
 |---|---|---|

@@ -19,7 +19,7 @@ from . import audit
 from .audio import MP3_PER_MS, RATE, AudioError, decode, encode_mp3, noisy, to_float
 from .db import Database, dumps, now
 from .directory import Directory, sign_out_gone
-from .records import FAILED, PAUSED, READY, SILENCE, WORKING, Store, correct, untitled
+from .records import FAILED, NEW, PAUSED, READY, SILENCE, WORKING, Store, correct, untitled
 from .speech.again import Echo, distances, heard_before, mark, missed, silence, whole
 from .speech.asr import SECOND, Desk
 from .speech.diarize import FRAME_MS, Turn, frame_energy, go_on_from, make_diarizer, segments, speech_map
@@ -749,6 +749,15 @@ class Workers:
                 self._clean(r["id"], "audio_delete", "음성 보관 기간 지남")
                 if r["status"] != READY and not r["joined_ms"]:  # never written down, and now it cannot be
                     self.store.touch(r["id"], status=FAILED, error="처리하지 못한 채 음성 보관 기간이 지났습니다.")
+        # Made for a file that never came: the page lost its connection before it could take the record back
+        for r in db.all(
+            "SELECT id FROM records r WHERE status = ? AND updated_at < ?"
+            " AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.record_id = r.id)",
+            NEW,
+            now() - 86400,
+        ):
+            if not self.store.has_file(r["id"], "live"):
+                self.store.destroy(r["id"])
         # Headings that got halfway, for a day
         db.run("DELETE FROM jobs WHERE tries < 0 AND created_at < ?", now() - 86400)
         db.run("UPDATE jobs SET tries = 0 WHERE tries < 0")

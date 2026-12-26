@@ -129,16 +129,21 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
   useEffect(() => {
     if (state === "off") return;
     let lock: WakeLockSentinel | null = null;
+    let over = false;
     const hold = () => {
       if (document.visibilityState === "visible")
         navigator.wakeLock?.request("screen").then(
-          (l) => (lock = l),
+          (l) => {
+            if (over || (lock && !lock.released)) void l.release(); // it came too late, or one is held already
+            else lock = l;
+          },
           () => {},
         );
     };
     hold();
     document.addEventListener("visibilitychange", hold);
     return () => {
+      over = true;
       void lock?.release();
       document.removeEventListener("visibilitychange", hold);
     };
@@ -169,15 +174,21 @@ export function RecordingPage({ record, onDone }: { record: RecordData; onDone: 
   const note = (kind: Note["kind"], text: string) => {
     const at_ms = Math.round(line.current?.ms ?? ms);
     if (state === "on") wave.current?.mark();
-    api.post<{ id: number }>(`/records/${record.id}/notes`, { kind, at_ms, text }).then(({ id }) => {
+    return api.post<{ id: number }>(`/records/${record.id}/notes`, { kind, at_ms, text }).then(({ id }) => {
       setNotes((old) => [...old, { id, kind, at_ms, text, by: "" }]);
-    }, fail);
+      return true;
+    }, (e) => {
+      fail(e);
+      return false;
+    });
   };
-  const addMemo = (e: FormEvent) => {
+  const addMemo = async (e: FormEvent) => {
     e.preventDefault();
-    if (!memo.trim()) return;
-    note("memo", memo.trim());
+    const text = memo.trim();
+    if (!text) return;
     setMemo("");
+    // What could not be saved comes back, before what was typed meanwhile
+    if (!(await note("memo", text))) setMemo((now) => [text, now].filter(Boolean).join(" "));
   };
   const finish = async () => {
     setEnding(false);

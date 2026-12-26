@@ -235,6 +235,7 @@ class Store:
         out["consent"] = json.loads(record["consent"])
         out["owner_name"] = self.db.value("SELECT name FROM users WHERE id = ?", record["owner_id"])
         out["speakers"] = self.db.all("SELECT idx, name, guess FROM speakers WHERE record_id = ? ORDER BY idx", rid)
+        out["pending"] = self.pending(rid)  # first: what ends meanwhile is asked for once more, not missed
         out["utterances"] = self.db.all(
             "SELECT id, start_ms, end_ms, speaker, text, translated, hidden, other, edited_at IS NOT NULL AS edited"
             " FROM utterances WHERE record_id = ? ORDER BY start_ms, id",
@@ -260,7 +261,6 @@ class Store:
                 "SELECT id, template, gist, stale, unsaid, error FROM sheets WHERE record_id = ? ORDER BY id", rid
             )
         ]
-        out["pending"] = self.pending(rid)
         out["unheard"] = (
             self.cfg.second != "off"
             and record["status"] == READY

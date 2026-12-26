@@ -46,7 +46,8 @@ export function Menu({ label, name, className = "btn icon", children }: Props) {
       e.preventDefault();
       const all = [...(list.current?.querySelectorAll<HTMLElement>("button, a") ?? [])];
       const at = all.indexOf(document.activeElement as HTMLElement);
-      all[(at + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
+      const next = e.key === "ArrowDown" ? at + 1 : at < 0 ? -1 : at - 1; // from the button, up goes to the last
+      all.at(next % all.length)?.focus();
     }
   };
   return (

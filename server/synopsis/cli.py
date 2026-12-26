@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import getpass
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -14,7 +15,7 @@ from pathlib import Path
 
 from . import __version__, audit, auth
 from .config import config
-from .speech.models import MODELS
+from .speech.models import MODELS, Model
 
 
 def serve(args: argparse.Namespace) -> None:
@@ -46,16 +47,33 @@ def models(args: argparse.Namespace) -> None:
             print(f"있음    {model.about} ({model.license})")
             continue
         print(f"받는 중 {model.about} ({model.license})", flush=True)
-        with tempfile.NamedTemporaryFile(dir=folder) as f:
-            with urllib.request.urlopen(model.url) as reply:
-                while chunk := reply.read(1 << 20):
-                    f.write(chunk)
-            f.flush()
-            if model.url.endswith(".tar.bz2"):
-                with tarfile.open(f.name, "r:bz2") as archive:
-                    archive.extractall(folder, filter="data")
-            else:
-                (folder / model.path).write_bytes(Path(f.name).read_bytes())
+        try:
+            _fetch(folder, model)
+        except (OSError, EOFError, tarfile.TarError) as e:  # URLError is an OSError
+            sys.exit(f"다 받지 못했습니다. 다시 실행하면 이 모델부터 받습니다. ({e})")
+
+
+def _fetch(folder: Path, model: Model) -> None:
+    """Nothing takes its place under the models folder before all of it is there: a cut-off file looks finished."""
+    top = Path(model.path).parts[0]
+    with tempfile.TemporaryDirectory(dir=folder) as temporary:
+        got, out = Path(temporary) / "download", Path(temporary) / "out"
+        out.mkdir()
+        with urllib.request.urlopen(model.url) as reply, got.open("wb") as f:
+            shutil.copyfileobj(reply, f, 1 << 20)
+            size = reply.headers.get("Content-Length")
+            if size and f.tell() != int(size):
+                raise OSError(f"{f.tell():,} / {int(size):,} bytes")
+        if model.url.endswith(".tar.bz2"):
+            with tarfile.open(got, "r:bz2") as archive:
+                archive.extractall(out, filter="data")
+        else:
+            got.rename(out / top)
+        if not (out / model.path).exists():
+            raise OSError(f"{model.path}?")
+        if (folder / top).is_dir():  # left by an earlier version that was cut off
+            shutil.rmtree(folder / top)
+        (out / top).rename(folder / top)
 
 
 def cert(args: argparse.Namespace) -> None:

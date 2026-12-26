@@ -55,11 +55,13 @@ export async function listen(deviceId: string, withCall: boolean): Promise<Sourc
     throw e instanceof ApiError ? e : explain(e);
   }
 
-  let context: AudioContext;
+  let context: AudioContext | undefined;
   try {
-    context = new AudioContext({ sampleRate: 16000 });
-    streams.forEach((s) => context.createMediaStreamSource(s));
+    const wanted = new AudioContext({ sampleRate: 16000 });
+    context = wanted;
+    streams.forEach((s) => wanted.createMediaStreamSource(s));
   } catch {
+    void context?.close();
     context = new AudioContext(); // Firefox cannot convert the rate itself: capture.js does
   }
   try {

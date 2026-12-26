@@ -10,7 +10,8 @@ from zoneinfo import ZoneInfo
 
 
 def _env(name: str, default: str) -> str:
-    return os.environ.get(f"SYNOPSIS_{name}", default).strip()
+    # Set but empty is what Docker Compose makes of a line that is not in .env
+    return os.environ.get(f"SYNOPSIS_{name}", "").strip() or default
 
 
 def _flag(name: str, default: bool) -> bool:
