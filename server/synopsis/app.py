@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import __version__, papers
-from .api import folders, library, live, people, records
+from .api import folders, library, live, people, programs, records
 from .api.deps import Services, same_origin
 from .auth import Brake
 from .config import Config, config
@@ -106,7 +106,7 @@ def create_app(services: Services | None = None) -> FastAPI:
     def health() -> dict:
         return {"ok": True}
 
-    for router in (people.router, records.router, folders.router, library.router, live.router):
+    for router in (people.router, records.router, folders.router, library.router, live.router, programs.router):
         app.include_router(router, prefix="/api")
 
     @app.get("/{path:path}", include_in_schema=False)

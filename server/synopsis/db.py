@@ -117,6 +117,20 @@ MIGRATIONS = [
     "ALTER TABLE records ADD COLUMN noisy INTEGER NOT NULL DEFAULT 0",
     # What the company's sign-in server gave for this session, to ask later whether the person may still come in.
     "ALTER TABLE sessions ADD COLUMN pass TEXT NOT NULL DEFAULT ''",
+    # Records on their way to other programs. body: what a person sent, until the program has taken it.
+    """
+    CREATE TABLE layouts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, body TEXT NOT NULL, created_at REAL NOT NULL);
+    CREATE TABLE programs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, key TEXT NOT NULL UNIQUE,
+      created_at REAL NOT NULL, seen_at REAL);
+    CREATE TABLE outbox (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, program_id INTEGER NOT NULL REFERENCES programs ON DELETE CASCADE,
+      record_id TEXT NOT NULL REFERENCES records ON DELETE CASCADE, user_id TEXT NOT NULL REFERENCES users,
+      reference TEXT NOT NULL DEFAULT '', body TEXT NOT NULL, sent_at REAL NOT NULL, taken_at REAL);
+    CREATE INDEX outbox_program ON outbox (program_id, taken_at);
+    CREATE INDEX outbox_record ON outbox (record_id);
+    """,
 ]
 
 

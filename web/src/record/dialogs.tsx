@@ -42,6 +42,7 @@ export function ExportDialog({ record, sheet, onClose }: Omit<Props, "act"> & { 
           ["docx", "Word"],
           ["txt", "텍스트"],
           ["md", "Markdown"],
+          ["json", "JSON"],
         ]}
         onChange={setFormat}
       />
@@ -55,7 +56,7 @@ export function ExportDialog({ record, sheet, onClose }: Omit<Props, "act"> & { 
   );
 }
 
-function Tick({ on, set, name }: { on: boolean; set: (on: boolean) => void; name: string }) {
+export function Tick({ on, set, name }: { on: boolean; set: (on: boolean) => void; name: string }) {
   return (
     <label className="tick">
       <input type="checkbox" checked={on} onChange={(e) => set(e.target.checked)} />

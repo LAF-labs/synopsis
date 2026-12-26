@@ -525,7 +525,7 @@ test("a record is thrown away, brought back and destroyed", async ({ page }) => 
 test("every page keeps to three sizes of letters and one main button @phone", async ({ page }) => {
   await signIn(page);
   const record = await page.locator("a.entry").first().getAttribute("href");
-  for (const path of ["/", "/new", "/ask", "/forms", "/words", "/trash", "/admin", "/admin/keep", "/admin/log", "/admin/system", record ?? ""]) {
+  for (const path of ["/", "/new", "/ask", "/forms", "/words", "/trash", "/admin", "/admin/keep", "/admin/programs", "/admin/log", "/admin/system", record ?? ""]) {
     await page.goto(path);
     await page.waitForLoadState("networkidle");
     const seen = await page.evaluate(() => {
@@ -584,6 +584,63 @@ test("a colleague sees only what is shared", async ({ page, browser, baseURL }) 
     await expect(other.locator(".line").first()).toBeVisible({ timeout: 2000 });
   }).toPass();
   await expect(other.getByRole("button", { name: "고치기" })).toHaveCount(0);
+});
+
+test("a record moves to any other program @phone", async ({ page, request }, { project }) => {
+  const program = `전자차트 ${project.name}`;
+  const layout = `차트 칸 ${project.name}`;
+  await signIn(page);
+  await page.goto("/admin");
+  await page.getByRole("link", { name: "다른 프로그램" }).click();
+  await page.getByRole("button", { name: "모양 추가" }).click();
+  await page.getByLabel("이름", { exact: true }).fill(layout);
+  await page.getByLabel("모양", { exact: true }).fill("C.C)\n- {증상과 경과}\n\n적은 사람: ");
+  await page.getByRole("button", { name: "작성", exact: true }).click();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/layout-${project.name}.png` });
+  await page.getByRole("button", { name: "저장", exact: true }).click();
+  await expect(page.getByRole("button", { name: layout })).toBeVisible();
+  await page.getByRole("button", { name: "프로그램 추가" }).click();
+  await page.getByLabel("이름", { exact: true }).fill(program);
+  await page.getByRole("button", { name: "추가", exact: true }).click();
+  const key = (await page.locator(".secret").textContent()) ?? "";
+  await page.getByRole("button", { name: "닫기" }).click();
+  await expect(page.getByRole("button", { name: program })).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/admin-${project.name}.png` });
+
+  await page.goto("/");
+  await uploadTalk(page);
+  const move = async () => {
+    await page.getByRole("button", { name: "더 보기" }).click();
+    await page.getByRole("button", { name: "다른 프로그램으로 옮기기" }).click();
+  };
+  await move();
+  await page.getByLabel("글의 모양").selectOption(layout);
+  const text = page.getByLabel("옮길 글");
+  await expect(text).toHaveValue(/^C\.C\)\n- .+[^]*적은 사람: \S+[^]*사람이 아직 확인하지 않았습니다/);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/paste-${project.name}.png` });
+  await text.fill("고친 글");
+  await page.getByRole("button", { name: "복사하기" }).click();
+  await expect(page.getByText("복사했습니다. 옮길 프로그램")).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("고친 글");
+
+  await move();
+  await page.getByText(program, { exact: true }).click();
+  await page.getByLabel("받는 쪽 번호").fill("A-17");
+  await page.getByRole("button", { name: "보내기", exact: true }).click();
+  await expect(page.getByText("보냈습니다. 그 프로그램이 곧 가져갑니다")).toBeVisible();
+  const headers = { Authorization: `Bearer ${key}` };
+  const { waiting } = await (await request.get("/api/out", { headers })).json();
+  expect(waiting[0].reference).toBe("A-17");
+  const got = await (await request.get(`/api/out/${waiting[0].id}`, { headers })).json();
+  expect(got.sections[0].lines.length).toBeGreaterThan(0);
+  expect(got.utterances).toEqual([]);
+  await move();
+  await page.getByText(program, { exact: true }).click();
+  await expect(page.getByRole("button", { name: "보내기 취소" })).toBeVisible();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/move-${project.name}.png` });
+  await page.getByRole("button", { name: "보내기 취소" }).click();
+  await expect(page.getByText("보내기를 취소했습니다")).toBeVisible();
+  expect(await (await request.get("/api/out", { headers })).json()).toEqual({ waiting: [] });
 });
 
 test("forms, words and administration", async ({ page }) => {
