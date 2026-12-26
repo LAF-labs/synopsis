@@ -195,8 +195,10 @@ class Store:
             form = json.loads(row.pop("template"))
             row |= {"form": form["name"], "form_id": form["id"], "mine": row.pop("owner_id") == user_id}
             row["shape"] = self.shape(row["id"], row["duration_ms"])
+            brief = outward(row, form)
+            row["brief"] = f"{brief[0]}: {brief[1]}" if brief[1] else ""  # to go into another record
             if not row.pop("words"):
-                row["title"], row["gist"] = outward(row, form)
+                row["title"], row["gist"] = brief
             elif words:
                 row["hit"] = self._hit(row["id"], words[0])
             del row["titled"], row["unsaid"]

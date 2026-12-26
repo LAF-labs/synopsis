@@ -51,6 +51,7 @@ export type Status = "new" | "recording" | "paused" | "working" | "ready" | "fai
 
 export interface Entry {
   id: string;
+  brief: string; // title and summary, unless words were left out since they were written
   title: string;
   gist: string;
   status: Status;

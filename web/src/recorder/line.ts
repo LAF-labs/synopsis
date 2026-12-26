@@ -90,7 +90,7 @@ export class Line {
       if (reason) {
         this.close();
         this.ended = e.code;
-        if (e.code === TAKEN) this.confirm(Number(e.reason));
+        if (e.code === TAKEN && this.begun) this.confirm(Number(e.reason));
         this.events.onEnd(reason, e.code === DONE);
         return;
       }

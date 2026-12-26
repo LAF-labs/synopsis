@@ -246,6 +246,9 @@ def test_a_page_that_records_hears_that_it_was_ended_elsewhere(boss, how):
         assert over.value.code == 4409
     if how == "finish":
         assert settle(boss, rid)["status"] == "ready"  # and leaving does not make it a recording again
+    else:
+        boss.post(f"/api/records/{rid}/restore")
+        assert boss.get(f"/api/records/{rid}/status").json()["status"] == "paused"  # nobody records it any more
 
 
 def go_on(client, rid: str, sound: bytes) -> dict:
@@ -683,7 +686,8 @@ def test_words_left_out_are_not_in_what_goes_out(boss, svc, record):
         ]
         paste = boss.get(f"/api/records/{rid}/paste", params={"layout": "full", "checked": False}).json()["text"]
         boss.post("/api/records/ask", json={"question": "안녕하세요 오늘 결제 기능은?"})
-        return "\n".join([*files, paste, re.sub(r"^\[.*", "", svc.writer.prompts[-1], flags=re.M)])
+        brief = boss.get("/api/records").json()[0]["brief"]  # goes into the next record
+        return "\n".join([*files, paste, brief, re.sub(r"^\[.*", "", svc.writer.prompts[-1], flags=re.M)])
 
     assert record["title"] in outside() and record["gist"] in outside()
     boss.patch(f"/api/records/{rid}/utterances/{record['utterances'][2]['id']}", json={"hidden": True})
@@ -715,7 +719,7 @@ def wait_for_papers(client, rid: str) -> dict:
     raise AssertionError(record["pending"])
 
 
-@pytest.mark.parametrize("change", ["words", "hidden", "name", "nothing"])
+@pytest.mark.parametrize("change", ["words", "hidden", "name", "check", "nothing"])
 def test_a_paper_written_from_older_words_says_so(boss, svc, record, change):
     rid, line = record["id"], f"/api/records/{record['id']}/utterances/{record['utterances'][2]['id']}"
     wait_for_papers(boss, rid)
@@ -731,10 +735,12 @@ def test_a_paper_written_from_older_words_says_so(boss, svc, record, change):
         boss.patch(line, json={"hidden": True})
     elif change == "name":
         boss.patch(f"/api/records/{rid}/speakers/0", json={"name": "박대리"})
+    elif change == "check":  # only letters are written from checked lines
+        boss.patch(f"/api/records/{rid}/items/{record['items'][0]['id']}", json={"checked": True})
     svc.writer.hold.set()
     paper = wait_for_papers(boss, rid)["sheets"][0]
     assert len(svc.writer.systems) > asked and paper["gist"]
-    assert (paper["stale"], paper["unsaid"]) == (int(change != "nothing"), int(change == "hidden"))
+    assert (paper["stale"], paper["unsaid"]) == (int(change in ("words", "hidden", "name")), int(change == "hidden"))
 
 
 def test_a_name_changed_again_asks_for_a_new_note(boss, svc, record):

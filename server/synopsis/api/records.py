@@ -731,7 +731,9 @@ def trash(record_id: str, request: Request, user: Me, svc: Svc, log: Log, foreve
         svc.store.destroy(record_id)
         log(user, "record_delete", record_id)
     else:
-        svc.store.touch(record_id, deleted_at=now())
+        # The page that records is told to stop, and leaves the status to this
+        status = PAUSED if record["status"] == RECORDING else record["status"]
+        svc.store.touch(record_id, deleted_at=now(), status=status)
         log(user, "record_trash", record_id)
     request.app.state.live.over(record_id)
     return {"ok": True}

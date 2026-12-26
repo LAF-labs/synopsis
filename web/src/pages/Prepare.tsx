@@ -56,7 +56,7 @@ export function PreparePage({ templateId }: { templateId: string }) {
     api.get<Record<string, string>>("/languages").then(setLanguages, fail);
   }, []);
   useEffect(() => {
-    api.get<Entry[]>(`/records${folder ? `?folder=${folder}` : ""}`).then((all) => setPast(all.filter((r) => r.gist).slice(0, 30)), fail);
+    api.get<Entry[]>(`/records${folder ? `?folder=${folder}` : ""}`).then((all) => setPast(all.filter((r) => r.brief).slice(0, 30)), fail);
   }, [folder]);
 
   const latest = useRef(context); // the person may go on typing while a file is read
@@ -243,7 +243,7 @@ export function PreparePage({ templateId }: { templateId: string }) {
                       value=""
                       onChange={(e) => {
                         const r = past.find((p) => p.id === e.target.value);
-                        if (r) setContext((old) => add(old, `지난번(${day(r.recorded_at)}) ${r.title}: ${r.gist}`));
+                        if (r) setContext((old) => add(old, `지난번(${day(r.recorded_at)}) ${r.brief}`));
                       }}
                     >
                       <option value="">지난 기록에서 가져오기</option>

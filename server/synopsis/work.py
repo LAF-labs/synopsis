@@ -509,12 +509,13 @@ class Workers:
         if not form:
             raise Outdated
         rid = record["id"]
-        said, ids_said = self._said(rid)
+        letter = json.loads(form)["tone"] == "letter"
+        said, ids_said = self._said(rid, letter)
         note, ids = self._write(record, json.loads(form), another=True)
         with self.store.db.write() as con:
             self._still(con, job)
             # People go on correcting while this is written
-            changed = self._said(rid)[0] != said
+            changed = self._said(rid, letter)[0] != said
             hidden = {
                 r["id"] for r in self.store.db.all("SELECT id FROM utterances WHERE record_id = ? AND hidden = 1", rid)
             }
@@ -524,11 +525,11 @@ class Workers:
                 (note.gist, int(changed), int(bool(hidden & ids_said)), number),
             )
 
-    def _said(self, rid: str) -> tuple[Any, set[int]]:
+    def _said(self, rid: str, letter: bool) -> tuple[Any, set[int]]:
         """All that a paper is written from, to tell whether it has changed since, and the utterances in it."""
         lines, ids = transcript_lines(self.store, rid)
         said = [(ids[x.number], x.speaker, x.text) for x in lines]
-        return (said, checked_lines(self.store, rid)), set(ids.values())
+        return (said, checked_lines(self.store, rid) if letter else None), set(ids.values())
 
     def _write(
         self,

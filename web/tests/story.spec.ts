@@ -222,6 +222,38 @@ test("two windows on one recording lose nothing of either", async ({ page, conte
   expect(record.duration_ms / 1000).toBeGreaterThanOrEqual(mine + theirs - 3); // both have the first two seconds
 });
 
+test("sound that is carried over outlives a second takeover", async ({ page }) => {
+  await signIn(page);
+  await page.addInitScript(() => {
+    // The server lets this page wait for its answer, then hands the recording to another
+    const all: WebSocket[] = [];
+    window.WebSocket = class extends EventTarget {
+      static OPEN = 1;
+      readyState = 1;
+      bufferedAmount = 0;
+      onmessage?: (e: object) => void;
+      onclose?: (e: object) => void;
+      constructor() {
+        super();
+        const n = all.push(this as unknown as WebSocket);
+        const end = () => this.onclose?.({ code: 4000, reason: n === 1 ? "0" : "1920000" });
+        if (n === 1) setTimeout(() => this.onmessage?.({ data: '{"type":"ready","bytes":0,"captions":true}' }), 50);
+        setTimeout(end, n === 1 ? 2500 : 300);
+      }
+      send() {}
+      close() {}
+    } as unknown as typeof WebSocket;
+  });
+  await page.goto("/new");
+  await page.getByText("참석한 사람 모두에게").click();
+  await page.getByRole("button", { name: "녹음 시작" }).click();
+  const left = page.getByText(/아직 저장하지 못한 소리가 [2-9]초/);
+  await expect(left).toBeVisible();
+  await page.getByRole("button", { name: "이어서 녹음" }).click();
+  await expect(left).toBeHidden();
+  await expect(left).toBeVisible();
+});
+
 test("a recording that another window ends is over here too", async ({ page }) => {
   await recordOn(page);
   const id = new URL(page.url()).pathname.split("/").pop();
